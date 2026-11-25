@@ -28,7 +28,8 @@ public final class LinRtxMixinPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         if (mixinClassName.endsWith(".IrisCompositeMixin")
-                || mixinClassName.endsWith(".IrisColorSpaceMixin")) {
+                || mixinClassName.endsWith(".IrisColorSpaceMixin")
+                || mixinClassName.endsWith(".IrisUniformsMixin")) {
             return irisLoaded;
         }
         return true;

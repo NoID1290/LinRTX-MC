@@ -44,8 +44,9 @@ struct alignas(4) AtrousPush {
     uint32_t reverseZ;
     float nearPlane;
     float farPlane;
+    float noiseThreshold;
 };
-static_assert(sizeof(AtrousPush) == 64);
+static_assert(sizeof(AtrousPush) == 68);
 
 void barrierReadOnly(VkNgxContext& ctx, VkCommandBuffer cmd, SharedTexture& tex) {
     ctx.cmdBarrier(cmd, tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -275,6 +276,7 @@ bool SvgfDenoiser::evaluate(VkNgxContext& ctx,
         apc.reverseZ = params.reverseZ ? 1u : 0u;
         apc.nearPlane = tpc.nearPlane;
         apc.farPlane = tpc.farPlane;
+        apc.noiseThreshold = std::clamp(params.noiseThreshold, 0.0f, 0.5f);
 
         const SharedTexture* aSamplers[5] = {
             currSrc,

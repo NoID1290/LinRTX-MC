@@ -36,8 +36,11 @@ public final class LinRtxConfig {
     public boolean preTonemapIrisDenoise = true;
     public float denoiseTemporalBlend = 0.88f;
     public float denoiseStrength = 1.0f;
+    public float denoiseNoiseThreshold = 0.0f;
     public int denoiseAtrousPasses = 4;
     public int f1AccumFadeSamples = 48;
+    public boolean autoStopAccum = true;
+    public int autoStopFrames = 48;
 
     // RTX HDR / TrueHDR
     public HdrEngineMode hdrEngine = HdrEngineMode.AUTO;
@@ -152,8 +155,10 @@ public final class LinRtxConfig {
         sharpness = Math.max(0.0f, Math.min(1.0f, sharpness));
         denoiseTemporalBlend = Math.max(0.0f, Math.min(0.96f, denoiseTemporalBlend));
         denoiseStrength = Math.max(0.25f, Math.min(2.5f, denoiseStrength));
+        denoiseNoiseThreshold = Math.max(0.0f, Math.min(0.25f, denoiseNoiseThreshold));
         denoiseAtrousPasses = Math.max(1, Math.min(5, denoiseAtrousPasses));
         f1AccumFadeSamples = Math.max(0, Math.min(256, f1AccumFadeSamples));
+        autoStopFrames = Math.max(8, Math.min(240, autoStopFrames));
         hdrContrast = Math.max(0, Math.min(200, hdrContrast));
         hdrSaturation = Math.max(0, Math.min(200, hdrSaturation));
         hdrMiddleGray = Math.max(10, Math.min(100, hdrMiddleGray));

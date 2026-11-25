@@ -58,6 +58,7 @@ public:
                            bool preserveAlpha,
                            bool f1AccumActive,
                            float f1FadeSamples,
+                           float noiseThreshold,
                            std::string& outError);
 
     bool ensurePreHdrOutVk(VkNgxContext& ctx,

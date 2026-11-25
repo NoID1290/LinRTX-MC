@@ -11,7 +11,8 @@
     "GlSamplerMixin",
     "SkyRendererMixin",
     "IrisCompositeMixin",
-    "IrisColorSpaceMixin"
+    "IrisColorSpaceMixin",
+    "IrisUniformsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

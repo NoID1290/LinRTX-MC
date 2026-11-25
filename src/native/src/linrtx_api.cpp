@@ -3,6 +3,7 @@
 #include "dlss_fg.hpp"
 #include "dlss_nr.hpp"
 #include "pre_tonemap_helper.hpp"
+#include "static_autostop.hpp"
 #include "dlss_rr.hpp"
 #include "dlss_sr.hpp"
 #include "native_log.hpp"
@@ -84,6 +85,7 @@ struct EngineState {
     VkNgxContext ctx;
     SvgfDenoiser svgf;
     PreTonemapHelper preTonemap;
+    StaticAutoStop staticAutoStop;
     DlssSrEngine dlssSr;
     DlssRrEngine dlssRr;
     DlssFgEngine dlssFg;
@@ -223,6 +225,8 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
         s.presenter.destroy(s.ctx);
         s.destroyAllTextures();
         ngxWorker().run([&]() {
+            s.staticAutoStop.destroy(s.ctx);
+            s.preTonemap.destroy(s.ctx);
             s.svgf.destroy(s.ctx);
             s.dlssNr.destroy(s.ctx);
             s.rtxHdr.destroy(s.ctx);
@@ -372,6 +376,22 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     // reallocate shared VkImages / GL textures (e.g. on quality or preset change).
     s.ctx.waitGpuIdleFence();
 
+    const bool preRrActive = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE) != 0u;
+    const bool camStatic = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_CAMERA_STATIC) != 0u;
+    const bool flashbackExport = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_FLASHBACK_EXPORT) != 0u;
+    const float autoSens = (frame->autoStopSensitivity > 0.004f) ? frame->autoStopSensitivity : 0.03f;
+    const bool stage1AutoStopEligible = !preRrActive && (wantUpscale || wantDenoise) && (frame->autoStopEnabled != 0u);
+    StaticAutoStop::Decision stage1AutoDec = s.staticAutoStop.evaluateDecision(
+        0u,
+        stage1AutoStopEligible,
+        frame->autoStopFrames ? frame->autoStopFrames : 48u,
+        autoSens,
+        camStatic,
+        frame->resetHistory != 0,
+        frame->displayWidth,
+        frame->displayHeight,
+        colorVkFmt);
+
     bool okAlloc =
         s.ensureTex(s.texColorIn, frame->renderWidth, frame->renderHeight, colorVkFmt, kSrvUsage, colorGlFmt, true) &&
         s.ensureTex(s.texDepthIn, frame->renderWidth, frame->renderHeight, VK_FORMAT_R32_SFLOAT, kSrvUsage, kGlR32f, true) &&
@@ -479,6 +499,26 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
         }
 
         SharedTexture* srcForSr = &s.texColorIn;
+        bool upscaledOk = false;
+        SharedTexture* frozenStage1 = stage1AutoDec.useFrozenOutput ? s.staticAutoStop.frozenTexture(0u) : nullptr;
+
+        if (frozenStage1) {
+            std::string detErr;
+            s.staticAutoStop.recordDetectPass(
+                s.ctx, s.ctx.cmdBuf, 0u,
+                s.texColorIn, s.texDepthIn,
+                frame->colorIsHdrInput != 0,
+                frame->depthInverted != 0,
+                frame->cameraNear > 0.0f ? frame->cameraNear : 0.05f,
+                frame->cameraFar > 1.0f ? frame->cameraFar : 256.0f,
+                autoSens,
+                false,
+                detErr);
+            upscaledOk = true;
+            if (tryRr) usedRr = 1;
+            else if (trySr) usedSr = 1;
+            if (wantDenoise && !tryRr) usedDenoiser = 1;
+        } else {
         if (wantDenoise && !tryRr) {
             SvgfDenoiser::Params dp{};
             dp.width = frame->renderWidth;
@@ -495,6 +535,7 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
             dp.farPlane = frame->cameraFar > dp.nearPlane ? frame->cameraFar : 256.0f;
             dp.temporalBlend = (frame->denoiseTemporalBlend > 0.0f) ? frame->denoiseTemporalBlend : 0.88f;
             dp.strength = (frame->denoiseStrength > 0.0f) ? frame->denoiseStrength : 1.0f;
+            dp.noiseThreshold = frame->denoiseNoiseThreshold > 0.0f ? frame->denoiseNoiseThreshold : 0.0f;
             dp.atrousPasses = (frame->denoiseMode == LINRTX_DENOISE_SVGF_FAST)
                                   ? std::min(2u, frame->denoiseAtrousPasses ? frame->denoiseAtrousPasses : 2u)
                                   : (frame->denoiseAtrousPasses ? frame->denoiseAtrousPasses : 4u);
@@ -528,7 +569,6 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
             }
         }
 
-        bool upscaledOk = false;
         if (tryRr) {
             std::string rrErr;
             int32_t rrCode = 0;
@@ -582,8 +622,40 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
                 usedSr = 1;
             }
         }
+        } // end !frozenStage1
 
-        SharedTexture* finalUpscaled = upscaledOk ? &s.texDlssOut : srcForSr;
+        SharedTexture* finalUpscaled = frozenStage1 ? frozenStage1 : (upscaledOk ? &s.texDlssOut : srcForSr);
+        if (!frozenStage1 && usedRr && frame->denoiseNoiseThreshold > 0.0001f &&
+            frame->renderWidth == frame->displayWidth && frame->renderHeight == frame->displayHeight) {
+            SharedTexture* bypassTmp = nullptr;
+            std::string bpErr;
+            if (s.preTonemap.ensureScratchTmp(s.ctx, frame->displayWidth, frame->displayHeight, colorVkFmt, bypassTmp, bpErr) &&
+                s.preTonemap.resolvePreTonemap(
+                    s.ctx, s.ctx.cmdBuf, frame->displayWidth, frame->displayHeight,
+                    *finalUpscaled, s.texColorIn, *bypassTmp,
+                    false, false, false, 0.0f, frame->denoiseNoiseThreshold, bpErr)) {
+                finalUpscaled = bypassTmp;
+            }
+        }
+        if (!frozenStage1 && stage1AutoStopEligible && upscaledOk &&
+            finalUpscaled->width == frame->displayWidth && finalUpscaled->height == frame->displayHeight) {
+            std::string detErr;
+            s.staticAutoStop.recordDetectPass(
+                s.ctx, s.ctx.cmdBuf, 0u,
+                *finalUpscaled, s.texDepthIn,
+                frame->colorIsHdrInput != 0,
+                frame->depthInverted != 0,
+                frame->cameraNear > 0.0f ? frame->cameraNear : 0.05f,
+                frame->cameraFar > 1.0f ? frame->cameraFar : 256.0f,
+                autoSens,
+                false,
+                detErr);
+            s.staticAutoStop.recordCapture(
+                s.ctx, s.ctx.cmdBuf, 0u,
+                *finalUpscaled, s.texDepthIn,
+                stage1AutoDec.captureFrozenThisFrame,
+                detErr);
+        }
         if (!upscaledOk &&
             (srcForSr->width != frame->displayWidth || srcForSr->height != frame->displayHeight)) {
             s.ctx.cmdBarrier(s.ctx.cmdBuf, *srcForSr, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -670,7 +742,6 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
         logNative("linrtx_evaluate_dlss: first success sr=%d rr=%d denoiser=%d neural=%d(ngx=%d)",
                   usedSr, usedRr, usedDenoiser, usedNeural, neuralUsedNgx ? 1 : 0);
     }
-    const bool preRrActive = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE) != 0u;
     s.status.dlssActive = (usedSr || usedRr || preRrActive) ? 1 : 0;
     s.status.dlssdActive = (usedRr || preRrActive) ? 1 : 0;
     s.status.denoiserActive = (usedDenoiser || usedRr || preRrActive) ? 1 : s.status.denoiserActive;
@@ -683,6 +754,12 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     s.status.dlssnrNgxLoaded = s.dlssNr.ngxLibraryPresent() ? 1 : 0;
     s.status.dlssnrUnlocked = (frame->neuralUnlockAnyRtx != 0 && s.ctx.pciVendorId == 0x10DE) ? 1 : 0;
     s.status.activeNeuralPreset = activeNeuralPreset;
+    s.status.flashbackExportActive = flashbackExport ? 1 : 0;
+    if (!preRrActive) {
+        s.status.staticAccumFrozen = s.staticAutoStop.isFrozen(0u) ? 1 : 0;
+        s.status.staticStableFrames = s.staticAutoStop.stableFrames(0u);
+        s.status.lastSceneDelta = s.staticAutoStop.lastSceneDelta(0u);
+    }
     std::snprintf(s.status.dlssnrVersion, sizeof(s.status.dlssnrVersion), "%s", s.dlssNr.versionString().c_str());
     std::snprintf(s.status.dlssnrStatus, sizeof(s.status.dlssnrStatus), "%s", s.dlssNr.statusString().c_str());
     if (usedRr) {
@@ -734,6 +811,19 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
     s.ctx.waitGpuIdleFence();
+
+    const bool preFlashback = (cfg->flags & LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT) != 0u;
+    const VkFormat preFrozenFmt = (topLeftVk && wantRr) ? VK_FORMAT_R16G16B16A16_SFLOAT : outVk;
+    const StaticAutoStop::Decision preAutoDec = s.staticAutoStop.evaluateDecision(
+        1u,
+        cfg->autoStopEnabled != 0u,
+        cfg->autoStopFrames ? cfg->autoStopFrames : 48u,
+        0.032f,
+        cfg->cameraStatic != 0u,
+        cfg->resetHistory != 0u,
+        cfg->width,
+        cfg->height,
+        preFrozenFmt);
 
     bool okAlloc =
         s.ensureTex(s.texPreHdrIn, cfg->width, cfg->height, inVk, kSrvUsage, inGl, true) &&
@@ -796,7 +886,24 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
         SharedTexture* preHdrVk = nullptr;
         SharedTexture* denoisedSrc = nullptr;
         bool resolveFlipY = topLeftVk;
+        SharedTexture* frozenPre = preAutoDec.useFrozenOutput ? s.staticAutoStop.frozenTexture(1u) : nullptr;
 
+        if (frozenPre) {
+            std::string detErr;
+            s.staticAutoStop.recordDetectPass(
+                s.ctx, s.ctx.cmdBuf, 1u,
+                s.texPreHdrIn, s.texPreDepthIn,
+                true, true,
+                cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f,
+                cfg->cameraFar > 1.0f ? cfg->cameraFar : 256.0f,
+                0.032f,
+                topLeftVk,
+                detErr);
+            denoisedSrc = frozenPre;
+            usedPreRr = wantRr;
+            usedPreSvgf = !wantRr;
+            resolveFlipY = topLeftVk;
+        } else {
         if (topLeftVk) {
             if (!s.preTonemap.prepareColorForRr(s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
                                                 true /*flipY GL->VK*/, s.texPreHdrIn, preHdrVk, err)) {
@@ -835,6 +942,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
                 rrFrame.jitterOffsetY = cfg->jitterOffsetY;
                 rrFrame.mvScaleX = static_cast<float>(cfg->width);
                 rrFrame.mvScaleY = static_cast<float>(cfg->height);
+                rrFrame.frameTimeMs = (cfg->frameTimeMs > 0.0f) ? cfg->frameTimeMs : 16.666f;
                 rrFrame.resetHistory = cfg->resetHistory;
                 rrFrame.depthInverted = 1;
                 rrFrame.colorIsHdrInput = 1;
@@ -905,6 +1013,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
             dp.farPlane = cfg->cameraFar > dp.nearPlane ? cfg->cameraFar : 256.0f;
             dp.temporalBlend = cfg->temporalBlend >= 0.0f ? cfg->temporalBlend : 0.88f;
             dp.strength = cfg->denoiseStrength > 0.0f ? cfg->denoiseStrength : 1.0f;
+            dp.noiseThreshold = cfg->noiseThreshold > 0.0f ? cfg->noiseThreshold : 0.0f;
             const uint32_t reqPasses = cfg->atrousPasses ? cfg->atrousPasses : 4u;
             dp.atrousPasses = (cfg->denoiseMode == LINRTX_DENOISE_SVGF_FAST)
                                   ? std::min(2u, reqPasses)
@@ -924,11 +1033,31 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
             resolveFlipY = topLeftVk;
         }
 
+        if (cfg->autoStopEnabled != 0u && denoisedSrc) {
+            std::string detErr;
+            s.staticAutoStop.recordDetectPass(
+                s.ctx, s.ctx.cmdBuf, 1u,
+                *denoisedSrc, s.texPreDepthIn,
+                true, true,
+                cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f,
+                cfg->cameraFar > 1.0f ? cfg->cameraFar : 256.0f,
+                0.032f,
+                false,
+                detErr);
+            s.staticAutoStop.recordCapture(
+                s.ctx, s.ctx.cmdBuf, 1u,
+                *denoisedSrc, s.texPreDepthIn,
+                preAutoDec.captureFrozenThisFrame,
+                detErr);
+        }
+        } // end !frozenPre
+
         if (!s.preTonemap.resolvePreTonemap(
                 s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
                 *denoisedSrc, s.texPreHdrIn, s.texPreHdrOut,
                 resolveFlipY, cfg->preserveAlpha != 0,
-                cfg->f1AccumActive != 0, cfg->f1FadeSamples, err)) {
+                cfg->f1AccumActive != 0, cfg->f1FadeSamples,
+                cfg->noiseThreshold, err)) {
             s.ctx.endAndSubmitCommands(false, true);
             return -5;
         }
@@ -955,13 +1084,18 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     s.ctx.copySharedToGl(s.texPreHdrOut, cfg->outHdrColorTexGlId, cfg->width, cfg->height);
     s.status.denoiserActive = 1;
     s.status.dlssdActive = usedPreRr ? 1 : 0;
+    s.status.staticAccumFrozen = s.staticAutoStop.isFrozen(1u) ? 1 : 0;
+    s.status.staticStableFrames = s.staticAutoStop.stableFrames(1u);
+    s.status.lastSceneDelta = s.staticAutoStop.lastSceneDelta(1u);
+    s.status.flashbackExportActive = preFlashback ? 1 : 0;
+    const char* lockSuffix = s.status.staticAccumFrozen ? " [LOCKED]" : (cfg->f1AccumActive ? " (F1)" : "");
     if (usedPreRr) {
         s.status.activeRrPreset = activeRrPreset;
         std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus),
-                      "Iris Pre-Tonemap DLSS-RR%s", cfg->f1AccumActive ? " (F1)" : "");
+                      "Iris Pre-Tonemap DLSS-RR%s", lockSuffix);
     } else if (usedPreSvgf) {
         std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus),
-                      "Iris Pre-Tonemap SVGF%s", cfg->f1AccumActive ? " (F1)" : "");
+                      "Iris Pre-Tonemap SVGF%s", lockSuffix);
     }
     return 0;
 }
@@ -1297,6 +1431,7 @@ void linrtx_shutdown(void) {
     s.presenter.destroy(s.ctx);
     s.destroyAllTextures();
     ngxWorker().run([&]() {
+        s.staticAutoStop.destroy(s.ctx);
         s.preTonemap.destroy(s.ctx);
         s.svgf.destroy(s.ctx);
         s.dlssNr.destroy(s.ctx);

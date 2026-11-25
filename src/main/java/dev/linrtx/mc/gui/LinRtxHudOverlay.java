@@ -1,6 +1,7 @@
 package dev.linrtx.mc.gui;
 
 import dev.linrtx.mc.compat.DistantHorizonsCompat;
+import dev.linrtx.mc.compat.FlashbackCompat;
 import dev.linrtx.mc.compat.IrisCompat;
 import dev.linrtx.mc.config.LinRtxConfig;
 import dev.linrtx.mc.config.LinRtxEnums.*;
@@ -11,8 +12,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
+import java.util.Locale;
+
 /**
- * Unobtrusive top-left HUD telemetry pill and live preset switch toast notification.
+ * Sleek RTX-accented top-left HUD telemetry pill and live preset switch toast notification.
  */
 public final class LinRtxHudOverlay {
     private static String toastText = "";
@@ -35,15 +38,16 @@ public final class LinRtxHudOverlay {
         long now = System.currentTimeMillis();
 
         if (!toastText.isEmpty() && now < toastUntilMs) {
-            int tw = font.width(toastText) + 12;
+            int tw = font.width(toastText) + 18;
             int tx = (gui.guiWidth() - tw) / 2;
             int ty = 12;
-            gui.fill(tx, ty, tx + tw, ty + 16, 0xD0111612);
-            gui.outline(tx, ty, tw, 16, 0xFF76B900);
-            gui.centeredText(font, toastText, gui.guiWidth() / 2, ty + 4, 0xFF9BE628);
+            gui.fillGradient(tx, ty, tx + tw, ty + 18, 0xE60E1813, 0xDC09100C);
+            gui.fill(tx, ty, tx + 3, ty + 18, 0xFF76B900);
+            gui.outline(tx, ty, tw, 18, 0xFF47781E);
+            gui.centeredText(font, toastText, gui.guiWidth() / 2 + 1, ty + 5, 0xFF9BE628);
         }
 
-        if (!cfg.showStatusOverlay || mc.gui.screen() != null) {
+        if (!cfg.showStatusOverlay || mc.gui.screen() != null || FlashbackCompat.isExporting()) {
             return;
         }
 
@@ -65,42 +69,50 @@ public final class LinRtxHudOverlay {
         } else {
             sb.append("Native");
         }
-        if (st.denoiserActive() && !st.dlssdActive()) {
-            sb.append(" | SVGF");
-        } else if (cfg.denoiseMode != DenoiseMode.OFF && !st.dlssdActive()) {
-            sb.append(" | SVGF");
+        if ((st.denoiserActive() || cfg.denoiseMode != DenoiseMode.OFF) && !st.dlssdActive()) {
+            sb.append(" • SVGF");
+        }
+        if (cfg.denoiseNoiseThreshold > 0.0005f) {
+            sb.append(String.format(Locale.ROOT, " • NB %.1f%%", cfg.denoiseNoiseThreshold * 100.0f));
+        }
+        if (st.staticAccumFrozen()) {
+            sb.append(" • LOCKED");
         }
         if (st.dlssnrActive()) {
-            sb.append(" | DLSS5-NR(").append(st.dlssnrUsingNgx() ? "F18" : "VK").append(')');
+            sb.append(" • DLSS5(").append(st.dlssnrUsingNgx() ? "F18" : "VK").append(')');
         } else if (cfg.neuralMode != NeuralEngineMode.OFF) {
-            sb.append(" | DLSS5-NR");
+            sb.append(" • DLSS5");
         }
         if (cfg.fgMode != FrameGenMode.OFF) {
-            sb.append(" | FG ").append(cfg.fgMode.multiplier).append('x');
+            sb.append(" • FG ").append(cfg.fgMode.multiplier).append('x');
             if (!st.dlssgActive() && st.vkReady() && !st.dlssgSupported()) {
                 sb.append("(n/a)");
             }
         }
         if (cfg.hdrEngine != HdrEngineMode.OFF) {
-            sb.append(" | ");
+            sb.append(" • ");
             if (st.trueHdrActive()) sb.append("TrueHDR");
             else if (st.hdrShaderActive()) sb.append("RTX HDR");
             else sb.append("HDR");
         }
         if (IrisCompat.isPackInUse()) {
-            sb.append(" | Iris");
+            sb.append(" • Iris");
         }
         if (DistantHorizonsCompat.isLoaded() && cfg.combineDistantHorizonsDepth) {
             sb.append("+DH");
         }
 
         String line = sb.toString();
-        int padX = 5;
-        int w = font.width(line) + padX * 2;
+        int padX = 7;
+        int w = font.width(line) + padX * 2 + 2;
         int x = 6;
         int y = 6;
-        gui.fill(x, y, x + w, y + 14, 0xA8101412);
-        gui.outline(x, y, w, 14, (st.dlssActive() || st.dlssdActive() || st.denoiserActive() || st.dlssnrActive()) ? 0xFF76B900 : 0xFF607068);
-        gui.text(font, line, x + padX, y + 3, 0xFFE6F4EA, false);
+        boolean active = st.dlssActive() || st.dlssdActive() || st.denoiserActive() || st.dlssnrActive();
+        int accent = st.staticAccumFrozen() ? 0xFF38D9F5 : (active ? 0xFF76B900 : 0xFF556B60);
+
+        gui.fillGradient(x, y, x + w, y + 16, 0xCC0D1612, 0xC009100C);
+        gui.fill(x, y, x + 3, y + 16, accent);
+        gui.outline(x, y, w, 16, st.staticAccumFrozen() ? 0xFF287C8F : (active ? 0xFF365E22 : 0xFF2A3B32));
+        gui.text(font, line, x + padX + 1, y + 4, 0xFFEAF6EE, false);
     }
 }

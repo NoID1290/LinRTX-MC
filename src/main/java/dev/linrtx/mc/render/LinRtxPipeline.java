@@ -8,6 +8,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTexture;
 import dev.linrtx.mc.compat.DistantHorizonsCompat;
 import dev.linrtx.mc.compat.DistantHorizonsCompat.DhDepthSnapshot;
+import dev.linrtx.mc.compat.FlashbackCompat;
 import dev.linrtx.mc.compat.IrisCompat;
 import dev.linrtx.mc.config.LinRtxConfig;
 import dev.linrtx.mc.config.LinRtxEnums.*;
@@ -295,8 +296,18 @@ public final class LinRtxPipeline {
             savedFullResTarget = currentMainTarget;
         }
 
+        boolean curFlashbackExport = FlashbackCompat.isExporting();
+        if (curFlashbackExport != wasFlashbackExporting) {
+            wasFlashbackExporting = curFlashbackExport;
+            jitter.reset();
+            cameraTracker.requestReset();
+        }
+        activeFlashbackExport = curFlashbackExport;
+
         long now = System.nanoTime();
-        if (lastFrameNs != 0L) {
+        if (activeFlashbackExport) {
+            lastFrameTimeMs = FlashbackCompat.getExportFrameTimeMs();
+        } else if (lastFrameNs != 0L) {
             float dt = (now - lastFrameNs) / 1_000_000.0f;
             if (dt > 0.1f && dt < 1000.0f) {
                 lastFrameTimeMs = dt;
@@ -316,7 +327,9 @@ public final class LinRtxPipeline {
 
         preTonemapRrUsedThisFrame = false;
         Minecraft mcInst = Minecraft.getInstance();
-        boolean curF1HideGui = IrisCompat.isPackInUse()
+        // Never treat offline Flashback video renders (which hide HUD) as F1 still-screenshot mode!
+        boolean curF1HideGui = !activeFlashbackExport
+            && IrisCompat.isPackInUse()
             && mcInst != null && mcInst.gui != null && mcInst.gui.hud != null
             && mcInst.gui.hud.isHidden();
         if (curF1HideGui != wasF1HideGuiIris) {
@@ -555,6 +568,8 @@ public final class LinRtxPipeline {
     private boolean preTonemapRrUsedThisFrame = false;
     private boolean wasF1HideGuiIris = false;
     private boolean activeF1HideGui = false;
+    private boolean wasFlashbackExporting = false;
+    private boolean activeFlashbackExport = false;
 
     private MemorySegment populatePreTonemapSegment(
         LinRtxConfig cfg,
@@ -623,6 +638,13 @@ public final class LinRtxPipeline {
         LinRtxNative.putFloatArray(dseg, 312, cameraTracker.clipToPrevClipVk(), 16);
         LinRtxNative.putFloatArray(dseg, 376, cameraTracker.prevClipToClipVk(), 16);
         LinRtxNative.putFloatArray(dseg, 440, cameraTracker.worldToViewRowMajor(), 16);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 504, lastFrameTimeMs);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 508, cfg.denoiseNoiseThreshold);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 512, cameraTracker.isCameraStatic() ? 1 : 0);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 516, cfg.autoStopAccum ? 1 : 0);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 520, cfg.autoStopFrames);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 524,
+            activeFlashbackExport ? LinRtxNative.LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT : 0);
         return dseg;
     }
 
@@ -789,7 +811,8 @@ public final class LinRtxPipeline {
             ensureNativeInitialized(mc, cfg);
         }
 
-        boolean wantWorldFg = worldRenderedThisFrame && cfg.fgMode != FrameGenMode.OFF && depthMvecReadyThisFrame;
+        boolean wantWorldFg = worldRenderedThisFrame && !activeFlashbackExport
+            && cfg.fgMode != FrameGenMode.OFF && depthMvecReadyThisFrame;
         boolean wantHdr = cfg.hdrEngine != HdrEngineMode.OFF;
         boolean wantVkSwap = cfg.presentBackend == PresentBackend.VULKAN_HDR;
 
@@ -1006,8 +1029,11 @@ public final class LinRtxPipeline {
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 516, supplyExplicitGuides ? targets.guideNormalsFmt() : 0);
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 520, supplyExplicitGuides ? targets.roughnessTex() : 0);
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 524, supplyExplicitGuides ? targets.guideRoughFmt() : 0);
-        seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 528,
-            preTonemapRrUsedThisFrame ? LinRtxNative.LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE : 0);
+        int frameFlags = 0;
+        if (preTonemapRrUsedThisFrame) frameFlags |= LinRtxNative.LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE;
+        if (cameraTracker.isCameraStatic()) frameFlags |= LinRtxNative.LINRTX_FRAME_FLAG_CAMERA_STATIC;
+        if (activeFlashbackExport) frameFlags |= LinRtxNative.LINRTX_FRAME_FLAG_FLASHBACK_EXPORT;
+        seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 528, frameFlags);
         LinRtxNative.putFloatArray(seg, 532, cameraTracker.worldToViewRowMajor(), 16);
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 596, 0);
 
@@ -1023,6 +1049,10 @@ public final class LinRtxPipeline {
         seg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 636, cfg.neuralLocalStructureStrength);
         seg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 640, cfg.neuralSkinStructureStrength);
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 644, 0);
+        seg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 648, cfg.denoiseNoiseThreshold);
+        seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 652, cfg.autoStopAccum ? 1 : 0);
+        seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 656, cfg.autoStopFrames);
+        seg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 660, 0.03f);
         return seg;
     }
 

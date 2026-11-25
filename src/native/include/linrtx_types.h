@@ -211,9 +211,17 @@ typedef struct LinRtxFrameConfig {
     float neuralLocalStructureStrength;  /* 0.00 .. 2.00 DLSSNR.LocalStructureStrength (636) */
     float neuralSkinStructureStrength;   /* -1.00 .. 2.00 DLSSNR.SkinStructureStrength (-1=Auto) (640) */
     uint32_t neuralReserved0;            /* Tail alignment pad (644..648) */
+
+    /* Precision Noise Bypass & Static Auto-Stop Accumulation (offset 648..664) */
+    float denoiseNoiseThreshold;         /* 0.00 .. 0.25 relative accepted noise budget (648) */
+    uint32_t autoStopEnabled;            /* 1 = freeze accumulation when static picture detected (652) */
+    uint32_t autoStopFrames;             /* 8 .. 256 static frames before freezing (656) */
+    float autoStopSensitivity;           /* 0.008 .. 0.15 scene change wake-up sensitivity (660) */
 } LinRtxFrameConfig;
 
 #define LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE (1u << 0)
+#define LINRTX_FRAME_FLAG_CAMERA_STATIC        (1u << 1)
+#define LINRTX_FRAME_FLAG_FLASHBACK_EXPORT     (1u << 2)
 
 /**
  * Standalone pre-tonemap HDR GPU denoiser / Ray Reconstruction invocation
@@ -265,7 +273,17 @@ typedef struct LinRtxDenoiseConfig {
     float clipToPrevClip[16];         /* (312) */
     float prevClipToClip[16];         /* (376) */
     float worldToView[16];            /* (440..504) */
+
+    /* Flashback frame timing, Precision Noise Bypass & Static Auto-Stop (offset 504..528) */
+    float frameTimeMs;                /* (504) Virtual or real frame delta in ms */
+    float noiseThreshold;             /* (508) 0.00 .. 0.25 precision accepted noise bypass */
+    uint32_t cameraStatic;            /* (512) 1 = camera pose & projection unchanged */
+    uint32_t autoStopEnabled;         /* (516) 1 = stop accumulation when static picture detected */
+    uint32_t autoStopFrames;          /* (520) 8 .. 256 static frames before lock */
+    uint32_t flags;                   /* (524) LINRTX_DENOISE_FLAG_* */
 } LinRtxDenoiseConfig;
+
+#define LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT (1u << 0)
 
 /**
  * Runtime diagnostics returned to Java UI & telemetry overlay.
@@ -311,6 +329,12 @@ typedef struct LinRtxStatus {
     char gpuArchName[32];          /* offset 1128..1160 */
     char dlssnrVersion[64];        /* offset 1160..1224 */
     char dlssnrStatus[128];        /* offset 1224..1352 */
+
+    /* Static Auto-Stop & Flashback export telemetry (offset 1352..1368) */
+    int32_t staticAccumFrozen;     /* offset 1352 */
+    uint32_t staticStableFrames;   /* offset 1356 */
+    float lastSceneDelta;          /* offset 1360 */
+    int32_t flashbackExportActive; /* offset 1364 */
 } LinRtxStatus;
 
 #ifdef __cplusplus

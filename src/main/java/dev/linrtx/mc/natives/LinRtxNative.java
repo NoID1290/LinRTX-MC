@@ -31,7 +31,7 @@ public final class LinRtxNative {
         ValueLayout.ADDRESS.withName("neuralSearchDirs")        // 72
     );
 
-    // LinRtxFrameConfig (648 bytes)
+    // LinRtxFrameConfig (664 bytes)
     public static final StructLayout FRAME_CONFIG_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("renderWidth"),           // 4
@@ -111,12 +111,19 @@ public final class LinRtxNative {
         ValueLayout.JAVA_FLOAT.withName("neuralLocalToneStrength"),     // 632
         ValueLayout.JAVA_FLOAT.withName("neuralLocalStructureStrength"),// 636
         ValueLayout.JAVA_FLOAT.withName("neuralSkinStructureStrength"), // 640
-        ValueLayout.JAVA_INT.withName("neuralReserved0")        // 644
+        ValueLayout.JAVA_INT.withName("neuralReserved0"),       // 644
+        ValueLayout.JAVA_FLOAT.withName("denoiseNoiseThreshold"),// 648
+        ValueLayout.JAVA_INT.withName("autoStopEnabled"),       // 652
+        ValueLayout.JAVA_INT.withName("autoStopFrames"),        // 656
+        ValueLayout.JAVA_FLOAT.withName("autoStopSensitivity")  // 660
     );
 
     public static final int LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE = 1 << 0;
+    public static final int LINRTX_FRAME_FLAG_CAMERA_STATIC        = 1 << 1;
+    public static final int LINRTX_FRAME_FLAG_FLASHBACK_EXPORT     = 1 << 2;
+    public static final int LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT   = 1 << 0;
 
-    // LinRtxDenoiseConfig (504 bytes)
+    // LinRtxDenoiseConfig (528 bytes)
     public static final StructLayout DENOISE_CONFIG_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("width"),                 // 4
@@ -160,10 +167,16 @@ public final class LinRtxNative {
         MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_FLOAT).withName("clipToView"),   // 248
         MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_FLOAT).withName("clipToPrevClip"),// 312
         MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_FLOAT).withName("prevClipToClip"),// 376
-        MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_FLOAT).withName("worldToView")   // 440..504
+        MemoryLayout.sequenceLayout(16, ValueLayout.JAVA_FLOAT).withName("worldToView"),  // 440..504
+        ValueLayout.JAVA_FLOAT.withName("frameTimeMs"),         // 504
+        ValueLayout.JAVA_FLOAT.withName("noiseThreshold"),      // 508
+        ValueLayout.JAVA_INT.withName("cameraStatic"),          // 512
+        ValueLayout.JAVA_INT.withName("autoStopEnabled"),       // 516
+        ValueLayout.JAVA_INT.withName("autoStopFrames"),        // 520
+        ValueLayout.JAVA_INT.withName("flags")                  // 524
     );
 
-    // LinRtxStatus (1352 bytes)
+    // LinRtxStatus (1368 bytes)
     public static final StructLayout STATUS_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("vkReady"),               // 4
@@ -202,7 +215,11 @@ public final class LinRtxNative {
         ValueLayout.JAVA_INT.withName("activeNeuralPreset"),    // 1124
         MemoryLayout.sequenceLayout(32, ValueLayout.JAVA_BYTE).withName("gpuArchName"),     // 1128
         MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("dlssnrVersion"),   // 1160
-        MemoryLayout.sequenceLayout(128, ValueLayout.JAVA_BYTE).withName("dlssnrStatus")    // 1224
+        MemoryLayout.sequenceLayout(128, ValueLayout.JAVA_BYTE).withName("dlssnrStatus"),   // 1224
+        ValueLayout.JAVA_INT.withName("staticAccumFrozen"),     // 1352
+        ValueLayout.JAVA_INT.withName("staticStableFrames"),    // 1356
+        ValueLayout.JAVA_FLOAT.withName("lastSceneDelta"),      // 1360
+        ValueLayout.JAVA_INT.withName("flashbackExportActive")  // 1364
     );
 
     public record StatusSnapshot(
@@ -242,13 +259,18 @@ public final class LinRtxNative {
         int activeNeuralPreset,
         String gpuArchName,
         String dlssnrVersion,
-        String dlssnrStatus
+        String dlssnrStatus,
+        boolean staticAccumFrozen,
+        int staticStableFrames,
+        float lastSceneDelta,
+        boolean flashbackExportActive
     ) {
         public static final StatusSnapshot EMPTY = new StatusSnapshot(
             false, false, false, false, false, false, false, false, false, false, false,
             1, 0, 0, 0, "Not initialized", "-", "-", "-", "Inactive", "OpenGL Swap", "",
             false, false, false, 0, "-", "Inactive",
-            false, false, false, false, false, 0, "-", "-", "Off"
+            false, false, false, false, false, 0, "-", "-", "Off",
+            false, 0, 0.0f, false
         );
     }
 
@@ -518,7 +540,11 @@ public final class LinRtxNative {
                 statusSeg.get(ValueLayout.JAVA_INT, 1124),
                 readCString(statusSeg, 1128, 32),
                 readCString(statusSeg, 1160, 64),
-                readCString(statusSeg, 1224, 128)
+                readCString(statusSeg, 1224, 128),
+                statusSeg.get(ValueLayout.JAVA_INT, 1352) != 0,
+                statusSeg.get(ValueLayout.JAVA_INT, 1356),
+                statusSeg.get(ValueLayout.JAVA_FLOAT, 1360),
+                statusSeg.get(ValueLayout.JAVA_INT, 1364) != 0
             );
         } catch (Throwable t) {
             return StatusSnapshot.EMPTY;

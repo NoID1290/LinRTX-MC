@@ -46,6 +46,7 @@ set(NEURAL_ANALYSIS_HEADER "${GEN_SHADER_DIR}/neural_analysis_spv.h")
 set(NEURAL_FILTER_HEADER "${GEN_SHADER_DIR}/neural_filter_spv.h")
 set(GUIDE_COMPLETE_HEADER "${GEN_SHADER_DIR}/guide_complete_spv.h")
 set(PRE_TONEMAP_RESOLVE_HEADER "${GEN_SHADER_DIR}/pre_tonemap_resolve_spv.h")
+set(STATIC_DETECT_HEADER "${GEN_SHADER_DIR}/static_detect_spv.h")
 
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rtx_hdr.comp" "kRtxHdrSpv" "${RTX_HDR_HEADER}")
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/cas_sharpen.comp" "kCasSharpenSpv" "${CAS_SHARPEN_HEADER}")
@@ -57,6 +58,7 @@ compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/neural_analysis.comp" "
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/neural_filter.comp" "kNeuralFilterSpv" "${NEURAL_FILTER_HEADER}")
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/guide_complete.comp" "kGuideCompleteSpv" "${GUIDE_COMPLETE_HEADER}")
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/pre_tonemap_resolve.comp" "kPreTonemapResolveSpv" "${PRE_TONEMAP_RESOLVE_HEADER}")
+compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/static_detect.comp" "kStaticDetectSpv" "${STATIC_DETECT_HEADER}")
 
 add_library(linrtx SHARED
     src/gl_dispatch.cpp
@@ -64,6 +66,7 @@ add_library(linrtx SHARED
     src/compute_pipeline.cpp
     src/svgf_denoiser.cpp
     src/pre_tonemap_helper.cpp
+    src/static_autostop.cpp
     src/dlss_sr.cpp
     src/dlss_rr.cpp
     src/dlss_fg.cpp
@@ -81,6 +84,7 @@ add_library(linrtx SHARED
     "${NEURAL_FILTER_HEADER}"
     "${GUIDE_COMPLETE_HEADER}"
     "${PRE_TONEMAP_RESOLVE_HEADER}"
+    "${STATIC_DETECT_HEADER}"
 )
 
 target_include_directories(linrtx PRIVATE

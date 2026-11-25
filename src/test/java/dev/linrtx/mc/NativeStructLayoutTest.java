@@ -19,7 +19,7 @@ class NativeStructLayoutTest {
         assertEquals(64L, LinRtxNative.INIT_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("logDir")));
         assertEquals(72L, LinRtxNative.INIT_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("neuralSearchDirs")));
 
-        assertEquals(648L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteSize());
+        assertEquals(664L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteSize());
         assertEquals(108L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("colorInTexGlId")));
         assertEquals(208L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("viewToClip")));
         assertEquals(400L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("prevClipToClip")));
@@ -28,8 +28,12 @@ class NativeStructLayoutTest {
         assertEquals(600L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("neuralMode")));
         assertEquals(624L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("neuralWorkingScale")));
         assertEquals(640L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("neuralSkinStructureStrength")));
+        assertEquals(648L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("denoiseNoiseThreshold")));
+        assertEquals(652L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopEnabled")));
+        assertEquals(656L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopFrames")));
+        assertEquals(660L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopSensitivity")));
 
-        assertEquals(504L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteSize());
+        assertEquals(528L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteSize());
         assertEquals(64L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("temporalBlend")));
         assertEquals(88L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("cameraNear")));
         assertEquals(96L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("rrMode")));
@@ -38,8 +42,14 @@ class NativeStructLayoutTest {
         assertEquals(116L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("f1FadeSamples")));
         assertEquals(184L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("viewToClip")));
         assertEquals(440L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("worldToView")));
+        assertEquals(504L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("frameTimeMs")));
+        assertEquals(508L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("noiseThreshold")));
+        assertEquals(512L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("cameraStatic")));
+        assertEquals(516L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopEnabled")));
+        assertEquals(520L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopFrames")));
+        assertEquals(524L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("flags")));
 
-        assertEquals(1352L, LinRtxNative.STATUS_LAYOUT.byteSize());
+        assertEquals(1368L, LinRtxNative.STATUS_LAYOUT.byteSize());
         assertEquals(64L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("gpuName")));
         assertEquals(640L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("lastErrorMsg")));
         assertEquals(896L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("dlssdSupported")));
@@ -48,6 +58,10 @@ class NativeStructLayoutTest {
         assertEquals(1128L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("gpuArchName")));
         assertEquals(1160L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("dlssnrVersion")));
         assertEquals(1224L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("dlssnrStatus")));
+        assertEquals(1352L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("staticAccumFrozen")));
+        assertEquals(1356L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("staticStableFrames")));
+        assertEquals(1360L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("lastSceneDelta")));
+        assertEquals(1364L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("flashbackExportActive")));
     }
 
     @Test

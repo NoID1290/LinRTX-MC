@@ -30,6 +30,7 @@ public:
         float farPlane = 256.0f;
         float temporalBlend = 0.88f;
         float strength = 1.0f;
+        float noiseThreshold = 0.0f;
         uint32_t atrousPasses = 4;
         uint32_t bankIndex = 0; // 0 = Stage 1, 1 = Pre-tonemap Iris HDR
     };

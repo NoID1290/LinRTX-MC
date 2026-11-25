@@ -28,8 +28,11 @@ class ConfigAndPresetTest {
         cfg.preTonemapIrisDenoise = false;
         cfg.denoiseTemporalBlend = 5.0f;  // clamp to 0.96f
         cfg.denoiseStrength = 0.01f;      // clamp to 0.25f
+        cfg.denoiseNoiseThreshold = 0.9f; // clamp to 0.25f
         cfg.denoiseAtrousPasses = 99;     // clamp to 5
         cfg.f1AccumFadeSamples = 999;     // clamp to 256
+        cfg.autoStopAccum = false;
+        cfg.autoStopFrames = 2;           // clamp to 8
         cfg.neuralMode = NeuralEngineMode.AUTO;
         cfg.neuralStyle = NeuralStyle.CINEMATIC;
         cfg.neuralPreset = NeuralPreset.SMALL_FP8;
@@ -57,8 +60,11 @@ class ConfigAndPresetTest {
         assertFalse(reloaded.preTonemapIrisDenoise);
         assertEquals(0.96f, reloaded.denoiseTemporalBlend, 1e-5f);
         assertEquals(0.25f, reloaded.denoiseStrength, 1e-5f);
+        assertEquals(0.25f, reloaded.denoiseNoiseThreshold, 1e-5f);
         assertEquals(5, reloaded.denoiseAtrousPasses);
         assertEquals(256, reloaded.f1AccumFadeSamples);
+        assertFalse(reloaded.autoStopAccum);
+        assertEquals(8, reloaded.autoStopFrames);
         assertEquals(NeuralEngineMode.AUTO, reloaded.neuralMode);
         assertEquals(NeuralStyle.CINEMATIC, reloaded.neuralStyle);
         assertEquals(NeuralPreset.SMALL_FP8, reloaded.neuralPreset);

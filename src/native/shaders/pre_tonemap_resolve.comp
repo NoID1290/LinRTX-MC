@@ -8,12 +8,12 @@ layout(set = 0, binding = 2) writeonly uniform image2D uOutputImg;
 layout(push_constant) uniform PushConstants {
     uint width;
     uint height;
-    uint mode;           // 0 = Prep FP16 (sanitize + optional flipY), 1 = Resolve + F1 progressive blend
-    uint flipY;          // 1 = flip Y between GL bottom-up and Vulkan top-left
-    uint preserveAlpha;  // 1 = preserve orig.a (Camellia colortex5 sample count N)
-    uint f1AccumActive;  // 1 = Camellia F1 screenshot accumulation active
-    float f1FadeSamples; // 0 = stay 100% denoised; >1 = fade denoised -> raw colortex5 by N samples
-    uint pad;
+    uint mode;            // 0 = Prep FP16 (sanitize + optional flipY), 1 = Resolve + F1 + Precision Noise Bypass
+    uint flipY;           // 1 = flip Y between GL bottom-up and Vulkan top-left
+    uint preserveAlpha;   // 1 = preserve orig.a (Camellia colortex5 sample count N)
+    uint f1AccumActive;   // 1 = Camellia F1 screenshot accumulation active
+    float f1FadeSamples;  // 0 = stay 100% denoised; >1 = fade denoised -> raw colortex5 by N samples
+    float noiseThreshold; // 0.0 = full denoise; >0 = accept up to this relative noise ratio before engaging denoiser
 } pc;
 
 vec3 sanitizeHdr(vec3 c) {
@@ -24,11 +24,16 @@ vec3 sanitizeHdr(vec3 c) {
     return clamp(safe, vec3(0.0), vec3(65504.0));
 }
 
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
 void main() {
     uvec2 px = gl_GlobalInvocationID.xy;
     if (px.x >= pc.width || px.y >= pc.height) return;
 
     ivec2 ipx = ivec2(px);
+    ivec2 maxC = ivec2(int(pc.width) - 1, int(pc.height) - 1);
     ivec2 srcPx = (pc.flipY != 0u) ? ivec2(ipx.x, int(pc.height) - 1 - ipx.y) : ipx;
     vec3 srcRgb = sanitizeHdr(texelFetch(uSrcTex, srcPx, 0).rgb);
 
@@ -40,12 +45,48 @@ void main() {
     vec4 orig = texelFetch(uOrigHdrTex, ipx, 0);
     vec3 rawRgb = sanitizeHdr(orig.rgb);
 
-    float w = 1.0;
+    float wF1 = 1.0;
     if (pc.f1AccumActive != 0u && pc.f1FadeSamples > 1.0 && orig.a > 1.5) {
         float t = clamp((orig.a - 1.0) / max(pc.f1FadeSamples - 1.0, 1.0), 0.0, 1.0);
-        w = 1.0 - smoothstep(0.0, 1.0, pow(t, 0.75));
+        wF1 = 1.0 - smoothstep(0.0, 1.0, pow(t, 0.75));
     }
 
+    // Precision texture-edge-invariant noise bypass:
+    // Measures the local 3x3 denoiser residual |raw - denoised| normalized by local
+    // luminance so crisp block textures never read as noise while Monte Carlo speckle
+    // above `noiseThreshold` smoothly engages full denoising.
+    float wNoise = 1.0;
+    if (pc.noiseThreshold > 0.0001) {
+        float sumRes = 0.0;
+        float centerRes = 0.0;
+        float sumDenLuma = 0.0;
+        int yDir = (pc.flipY != 0u) ? -1 : 1;
+
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                ivec2 oq = clamp(ipx + ivec2(dx, dy), ivec2(0), maxC);
+                ivec2 sq = clamp(srcPx + ivec2(dx, dy * yDir), ivec2(0), maxC);
+                vec3 rQ = sanitizeHdr(texelFetch(uOrigHdrTex, oq, 0).rgb);
+                vec3 sQ = sanitizeHdr(texelFetch(uSrcTex, sq, 0).rgb);
+                float dQ = max(abs(luminance(rQ) - luminance(sQ)), length(rQ - sQ) * 0.50);
+                sumRes += dQ;
+                sumDenLuma += luminance(sQ);
+                if (dx == 0 && dy == 0) {
+                    centerRes = dQ;
+                }
+            }
+        }
+        float meanLuma = sumDenLuma * (1.0 / 9.0);
+        float avgRes = sumRes * (1.0 / 9.0);
+        // Catch isolated firefly spikes via 0.45 * centerRes while keeping neighborhood smooth
+        float effRes = max(avgRes, centerRes * 0.45);
+        float relNoise = effRes / max(meanLuma, 0.035);
+        float tLow = pc.noiseThreshold * 0.45;
+        float tHigh = pc.noiseThreshold * 1.35;
+        wNoise = smoothstep(tLow, max(tHigh, tLow + 1e-4), relNoise);
+    }
+
+    float w = wF1 * wNoise;
     vec3 outRgb = mix(rawRgb, srcRgb, w);
     float outA = (pc.preserveAlpha != 0u) ? orig.a : 1.0;
     imageStore(uOutputImg, ipx, vec4(clamp(outRgb, vec3(0.0), vec3(65504.0)), outA));

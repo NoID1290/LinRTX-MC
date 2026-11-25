@@ -50,6 +50,10 @@ public final class CameraStateTracker {
     private Object lastWorldRef = null;
     private boolean hasHistory = false;
     private boolean resetRequested = true;
+    private boolean cameraStaticThisFrame = false;
+    private double prevFwdX = 0.0, prevFwdY = 0.0, prevFwdZ = -1.0;
+    private double prevUpX = 0.0, prevUpY = 1.0, prevUpZ = 0.0;
+    private double prevProjM00 = 0.0, prevProjM11 = 0.0;
 
     // Scratch matrices (allocation-free)
     private final Matrix4d tmpA = new Matrix4d();
@@ -63,6 +67,11 @@ public final class CameraStateTracker {
     public void requestReset() {
         hasHistory = false;
         resetRequested = true;
+        cameraStaticThisFrame = false;
+    }
+
+    public boolean isCameraStatic() {
+        return cameraStaticThisFrame;
     }
 
     public boolean isResetPending() {
@@ -208,6 +217,29 @@ public final class CameraStateTracker {
         worldToViewArr[13] = 0.0f;
         worldToViewArr[14] = 0.0f;
         worldToViewArr[15] = 1.0f;
+
+        double fwdX = -currViewRot.m02();
+        double fwdY = -currViewRot.m12();
+        double fwdZ = -currViewRot.m22();
+        double upX = currViewRot.m01();
+        double upY = currViewRot.m11();
+        double upZ = currViewRot.m21();
+        double projM00 = currProjGl.m00();
+        double projM11 = currProjGl.m11();
+
+        if (hasHistory && !resetRequested) {
+            double posDistSq = dx * dx + dy * dy + dz * dz;
+            double fwdDot = fwdX * prevFwdX + fwdY * prevFwdY + fwdZ * prevFwdZ;
+            double upDot = upX * prevUpX + upY * prevUpY + upZ * prevUpZ;
+            boolean sameProj = Math.abs(projM00 - prevProjM00) < 1e-5 && Math.abs(projM11 - prevProjM11) < 1e-5;
+            cameraStaticThisFrame = (posDistSq < 1e-8) && (fwdDot > 0.999999) && (upDot > 0.999999) && sameProj;
+        } else {
+            cameraStaticThisFrame = false;
+        }
+        prevFwdX = fwdX; prevFwdY = fwdY; prevFwdZ = fwdZ;
+        prevUpX = upX;   prevUpY = upY;   prevUpZ = upZ;
+        prevProjM00 = projM00;
+        prevProjM11 = projM11;
 
         prevViewProjGl.set(currViewProjGl);
         prevPos.set(currPos);

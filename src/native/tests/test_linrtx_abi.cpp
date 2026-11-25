@@ -21,7 +21,7 @@ int main() {
     static_assert(offsetof(LinRtxInitConfig, logDir) == 64);
     static_assert(offsetof(LinRtxInitConfig, neuralSearchDirs) == 72);
 
-    static_assert(sizeof(LinRtxFrameConfig) == 648);
+    static_assert(sizeof(LinRtxFrameConfig) == 664);
     static_assert(offsetof(LinRtxFrameConfig, colorInTexGlId) == 108);
     static_assert(offsetof(LinRtxFrameConfig, viewToClip) == 208);
     static_assert(offsetof(LinRtxFrameConfig, prevClipToClip) == 400);
@@ -31,16 +31,26 @@ int main() {
     static_assert(offsetof(LinRtxFrameConfig, neuralMode) == 600);
     static_assert(offsetof(LinRtxFrameConfig, neuralWorkingScale) == 624);
     static_assert(offsetof(LinRtxFrameConfig, neuralSkinStructureStrength) == 640);
+    static_assert(offsetof(LinRtxFrameConfig, denoiseNoiseThreshold) == 648);
+    static_assert(offsetof(LinRtxFrameConfig, autoStopEnabled) == 652);
+    static_assert(offsetof(LinRtxFrameConfig, autoStopFrames) == 656);
+    static_assert(offsetof(LinRtxFrameConfig, autoStopSensitivity) == 660);
 
-    static_assert(sizeof(LinRtxDenoiseConfig) == 504);
+    static_assert(sizeof(LinRtxDenoiseConfig) == 528);
     static_assert(offsetof(LinRtxDenoiseConfig, rrMode) == 96);
     static_assert(offsetof(LinRtxDenoiseConfig, inputsTopLeftVk) == 108);
     static_assert(offsetof(LinRtxDenoiseConfig, f1AccumActive) == 112);
     static_assert(offsetof(LinRtxDenoiseConfig, f1FadeSamples) == 116);
     static_assert(offsetof(LinRtxDenoiseConfig, viewToClip) == 184);
     static_assert(offsetof(LinRtxDenoiseConfig, worldToView) == 440);
+    static_assert(offsetof(LinRtxDenoiseConfig, frameTimeMs) == 504);
+    static_assert(offsetof(LinRtxDenoiseConfig, noiseThreshold) == 508);
+    static_assert(offsetof(LinRtxDenoiseConfig, cameraStatic) == 512);
+    static_assert(offsetof(LinRtxDenoiseConfig, autoStopEnabled) == 516);
+    static_assert(offsetof(LinRtxDenoiseConfig, autoStopFrames) == 520);
+    static_assert(offsetof(LinRtxDenoiseConfig, flags) == 524);
 
-    static_assert(sizeof(LinRtxStatus) == 1352);
+    static_assert(sizeof(LinRtxStatus) == 1368);
     static_assert(offsetof(LinRtxStatus, gpuName) == 64);
     static_assert(offsetof(LinRtxStatus, lastErrorMsg) == 640);
     static_assert(offsetof(LinRtxStatus, dlssdSupported) == 896);
@@ -50,6 +60,10 @@ int main() {
     static_assert(offsetof(LinRtxStatus, gpuArchName) == 1128);
     static_assert(offsetof(LinRtxStatus, dlssnrVersion) == 1160);
     static_assert(offsetof(LinRtxStatus, dlssnrStatus) == 1224);
+    static_assert(offsetof(LinRtxStatus, staticAccumFrozen) == 1352);
+    static_assert(offsetof(LinRtxStatus, staticStableFrames) == 1356);
+    static_assert(offsetof(LinRtxStatus, lastSceneDelta) == 1360);
+    static_assert(offsetof(LinRtxStatus, flashbackExportActive) == 1364);
 
     std::printf("LinRtxInitConfig sizeof=%zu logDir_off=%zu\n",
                 sizeof(LinRtxInitConfig), offsetof(LinRtxInitConfig, logDir));

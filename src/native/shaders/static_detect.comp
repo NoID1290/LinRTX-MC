@@ -1,0 +1,115 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Lightweight 32x18 tiled static-picture & dynamic-lighting scene-change detector.
+// Samples a 4x4 grid inside each screen tile (9,216 taps total) to suppress 1-SPP
+// Monte Carlo pixel noise while immediately catching moving lights, mobs, blocks,
+// or camera motion.
+layout(set = 0, binding = 0) uniform sampler2D uCurrColorTex;
+layout(set = 0, binding = 1) uniform sampler2D uCurrDepthTex;
+layout(set = 0, binding = 2) uniform sampler2D uRefColorTex;
+layout(set = 0, binding = 3) uniform sampler2D uRefDepthTex;
+
+layout(set = 0, binding = 4) writeonly uniform image2D uOutStatsImg;
+
+layout(push_constant) uniform PushConstants {
+    uint gridW;
+    uint gridH;
+    uint imgW;
+    uint imgH;
+    uint currIsHdr;
+    uint reverseZ;
+    uint flipCurrY;
+    uint flipRefY;
+    float nearPlane;
+    float farPlane;
+    float sensitivity;
+    float pad;
+} pc;
+
+vec3 sanitizeVec3(vec3 c) {
+    return vec3(
+        (isnan(c.r) || isinf(c.r)) ? 0.0 : clamp(c.r, 0.0, 65504.0),
+        (isnan(c.g) || isinf(c.g)) ? 0.0 : clamp(c.g, 0.0, 65504.0),
+        (isnan(c.b) || isinf(c.b)) ? 0.0 : clamp(c.b, 0.0, 65504.0)
+    );
+}
+
+vec3 srgbToLinear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    bvec3 cutoff = lessThanEqual(c, vec3(0.04045));
+    vec3 low = c / 12.92;
+    vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, cutoff);
+}
+
+float linearizeDepth(float rawDepth) {
+    float n = max(pc.nearPlane, 0.01);
+    float f = max(pc.farPlane, n + 1.0);
+    float z = clamp(rawDepth, 0.0, 1.0);
+    if (pc.reverseZ != 0u) {
+        return (n * f) / max(1e-6, z * (f - n) + n);
+    }
+    return (n * f) / max(1e-6, f - z * (f - n));
+}
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    uvec2 tile = gl_GlobalInvocationID.xy;
+    if (tile.x >= pc.gridW || tile.y >= pc.gridH) return;
+
+    vec3 currSum = vec3(0.0);
+    vec3 refSum = vec3(0.0);
+    float maxRelDepth = 0.0;
+    float depthChangedTaps = 0.0;
+
+    vec2 tileMin = vec2(tile) / vec2(float(pc.gridW), float(pc.gridH));
+    vec2 tileStep = 1.0 / vec2(float(pc.gridW * 4u), float(pc.gridH * 4u));
+
+    for (uint ty = 0u; ty < 4u; ++ty) {
+        for (uint tx = 0u; tx < 4u; ++tx) {
+            vec2 uv = tileMin + (vec2(float(tx), float(ty)) + 0.5) * tileStep;
+            vec2 uvCurr = (pc.flipCurrY != 0u) ? vec2(uv.x, 1.0 - uv.y) : uv;
+            vec2 uvRef = (pc.flipRefY != 0u) ? vec2(uv.x, 1.0 - uv.y) : uv;
+
+            vec3 cRaw = sanitizeVec3(textureLod(uCurrColorTex, uvCurr, 0.0).rgb);
+            vec3 rRaw = sanitizeVec3(textureLod(uRefColorTex, uvRef, 0.0).rgb);
+            if (pc.currIsHdr == 0u) {
+                cRaw = srgbToLinear(cRaw);
+                rRaw = srgbToLinear(rRaw);
+            }
+            // Soft log-like HDR tone compression before averaging so bright fireflies
+            // do not distort tile mean while real lighting changes remain strong.
+            currSum += cRaw / (vec3(1.0) + cRaw);
+            refSum += rRaw / (vec3(1.0) + rRaw);
+
+            float dCurr = linearizeDepth(textureLod(uCurrDepthTex, uv, 0.0).r);
+            float dRef = linearizeDepth(textureLod(uRefDepthTex, uv, 0.0).r);
+            float relD = abs(dCurr - dRef) / max(min(dCurr, dRef), 0.15);
+            maxRelDepth = max(maxRelDepth, relD);
+            if (relD > 0.025) {
+                depthChangedTaps += 1.0;
+            }
+        }
+    }
+
+    vec3 currMean = currSum * (1.0 / 16.0);
+    vec3 refMean = refSum * (1.0 / 16.0);
+    float currLuma = luminance(currMean);
+    float refLuma = luminance(refMean);
+
+    // Combine relative luminance shift and chromatic shift (catches colored lights too)
+    float denom = max(max(currLuma, refLuma), 0.025);
+    float relLumaDiff = abs(currLuma - refLuma) / denom;
+    float relRgbDiff = length(currMean - refMean) / max(denom * 1.35, 0.035);
+    float colorDiff = max(relLumaDiff, relRgbDiff * 0.85);
+
+    float sens = max(pc.sensitivity, 0.005);
+    float colorChanged = (colorDiff > sens) ? 1.0 : 0.0;
+    float depthChanged = (depthChangedTaps >= 2.0) ? 1.0 : 0.0;
+
+    imageStore(uOutStatsImg, ivec2(tile), vec4(colorDiff, maxRelDepth, colorChanged, depthChanged));
+}

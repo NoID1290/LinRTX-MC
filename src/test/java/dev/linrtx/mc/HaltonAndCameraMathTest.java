@@ -73,9 +73,20 @@ class HaltonAndCameraMathTest {
 
         tracker.update("world1", 100.5, 64.0, -250.25, proj, viewRot, 0.05f, 256.0f, (float) Math.toRadians(70.0), 16.0f / 9.0f);
         assertTrue(tracker.checkAndClearReset());
+        assertFalse(tracker.isCameraStatic());
 
         tracker.update("world1", 100.5, 64.0, -250.25, proj, viewRot, 0.05f, 256.0f, (float) Math.toRadians(70.0), 16.0f / 9.0f);
         assertFalse(tracker.checkAndClearReset());
+        assertTrue(tracker.isCameraStatic());
+
+        // Tiny rotation breaks static camera lock immediately
+        Matrix4f tilted = new Matrix4f().rotateY((float) Math.toRadians(0.5));
+        tracker.update("world1", 100.5, 64.0, -250.25, proj, tilted, 0.05f, 256.0f, (float) Math.toRadians(70.0), 16.0f / 9.0f);
+        assertFalse(tracker.isCameraStatic());
+
+        // Returning to same pose on next frame re-establishes static state
+        tracker.update("world1", 100.5, 64.0, -250.25, proj, tilted, 0.05f, 256.0f, (float) Math.toRadians(70.0), 16.0f / 9.0f);
+        assertTrue(tracker.isCameraStatic());
 
         Vector4f testClip = new Vector4f(0.25f, -0.35f, 0.4f, 1.0f);
         Vector4f prev = new Vector4f(testClip).mul(tracker.glClipCurrToPrevClip());

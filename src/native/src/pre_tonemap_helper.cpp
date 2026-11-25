@@ -40,7 +40,7 @@ struct ResolvePushConstants {
     uint32_t preserveAlpha;
     uint32_t f1AccumActive;
     float f1FadeSamples;
-    uint32_t pad;
+    float noiseThreshold;
 };
 static_assert(sizeof(ResolvePushConstants) == 32);
 
@@ -251,6 +251,7 @@ bool PreTonemapHelper::resolvePreTonemap(VkNgxContext& ctx,
                                          bool preserveAlpha,
                                          bool f1AccumActive,
                                          float f1FadeSamples,
+                                         float noiseThreshold,
                                          std::string& outError) {
     if (!ensureInit(ctx, outError)) {
         return false;
@@ -274,6 +275,7 @@ bool PreTonemapHelper::resolvePreTonemap(VkNgxContext& ctx,
     pc.preserveAlpha = preserveAlpha ? 1u : 0u;
     pc.f1AccumActive = f1AccumActive ? 1u : 0u;
     pc.f1FadeSamples = f1FadeSamples;
+    pc.noiseThreshold = noiseThreshold > 0.0f ? noiseThreshold : 0.0f;
 
     const SharedTexture* samplers[2] = {&denoisedSrc, &origRawHdr};
     const SharedTexture* storages[1] = {&outFinalHdr};
