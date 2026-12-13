@@ -155,7 +155,8 @@ void main() {
             // respond snappily without multi-second trails, while truly steady dark rooms still converge.
             float meanLuma = luminance(meanVec);
             float prevLuma = luminance(prevIrr);
-            float lumaShift = abs(prevLuma - meanLuma) / max(max(prevLuma, meanLuma), 0.08);
+            float lumaFloor = (pc.inputIsSrgb != 0u) ? 0.05 : 0.012;
+            float lumaShift = abs(prevLuma - meanLuma) / max(max(prevLuma, meanLuma), lumaFloor);
 
             float clampWidth = mix(2.2, 3.6, clamp(pc.strength, 0.25, 2.5) / 2.5);
             if (prevMom.z >= 4.0 && relDepthDiff < 0.03 && lumaShift < 0.22) {

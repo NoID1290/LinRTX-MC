@@ -281,6 +281,10 @@ typedef struct LinRtxDenoiseConfig {
     uint32_t autoStopEnabled;         /* (516) 1 = stop accumulation when static picture detected */
     uint32_t autoStopFrames;          /* (520) 8 .. 256 static frames before lock */
     uint32_t flags;                   /* (524) LINRTX_DENOISE_FLAG_* */
+
+    /* Optional packed LabPBR material texture (offset 528..536): .r=roughness, .g=F0/metal, .b=emit, .a=AO */
+    uint32_t materialTexGlId;         /* (528) */
+    uint32_t materialFormatGl;        /* (532) */
 } LinRtxDenoiseConfig;
 
 #define LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT (1u << 0)

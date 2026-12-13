@@ -6,6 +6,7 @@ import com.mojang.blaze3d.pipeline.MainTarget;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.blaze3d.textures.GpuTextureView;
 import dev.linrtx.mc.compat.DistantHorizonsCompat;
 import dev.linrtx.mc.compat.DistantHorizonsCompat.DhDepthSnapshot;
 import dev.linrtx.mc.compat.FlashbackCompat;
@@ -30,6 +31,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -161,6 +163,25 @@ public final class LinRtxPipeline {
     public void requestHistoryReset() {
         jitter.reset();
         cameraTracker.requestReset();
+    }
+
+    /**
+     * Returns the recommended Flashback {@code extraDummyFrames} count for offline
+     * video exports so DLSS-RR / SVGF / DLSS-SR converge cleanly per exported frame
+     * even at 24-30 FPS, preventing 1-SPP glossy blotching and multi-frame lighting lag.
+     */
+    public int recommendedFlashbackDummyFrames() {
+        LinRtxConfig cfg = LinRtxConfig.get();
+        if (cfg.flashbackSubFrames <= 0) {
+            return 0;
+        }
+        boolean temporalActive = cfg.dlssMode != DlssMode.OFF
+            || cfg.denoiseMode != DenoiseMode.OFF
+            || cfg.rrMode != RayReconstructionMode.OFF;
+        if (!temporalActive) {
+            return 0;
+        }
+        return Math.max(0, Math.min(16, cfg.flashbackSubFrames));
     }
 
     private void ensureNativeInitialized(Minecraft mc, LinRtxConfig cfg) {
@@ -306,7 +327,9 @@ public final class LinRtxPipeline {
 
         long now = System.nanoTime();
         if (activeFlashbackExport) {
-            lastFrameTimeMs = FlashbackCompat.getExportFrameTimeMs();
+            float exportDt = FlashbackCompat.getExportFrameTimeMs();
+            int subDiv = 1 + Math.max(0, FlashbackCompat.getActiveDummyFrames());
+            lastFrameTimeMs = Math.max(1.0f, exportDt / (float) subDiv);
         } else if (lastFrameNs != 0L) {
             float dt = (now - lastFrameNs) / 1_000_000.0f;
             if (dt > 0.1f && dt < 1000.0f) {
@@ -338,7 +361,9 @@ public final class LinRtxPipeline {
         }
         activeF1HideGui = curF1HideGui;
 
-        if (cfg.dlssMode != DlssMode.OFF && !activeF1HideGui) {
+        boolean wantJitter = shouldApplyProjectionJitter(cfg);
+        activeProjectionJitter = wantJitter;
+        if (wantJitter) {
             jitter.advance(activeRenderW, activeDisplayW);
         } else {
             jitter.reset();
@@ -410,9 +435,35 @@ public final class LinRtxPipeline {
         activeMcReverseZ = IrisCompat.isReverseZActive();
         activeMcZeroToOne = RenderSystem.getDevice().getDeviceInfo().isZZeroToOne();
 
-        if (cfg.dlssMode != DlssMode.OFF && activeRenderW > 0 && activeRenderH > 0 && !activeF1HideGui) {
+        if (activeProjectionJitter && activeRenderW > 0 && activeRenderH > 0) {
             jitter.applyProjectionJitter(projMat, activeRenderW, activeRenderH);
         }
+    }
+
+    /**
+     * Returns whether Halton subpixel projection jitter should be applied for this frame.
+     *
+     * <p>Required whenever DLSS-SR / DLAA is enabled OR when Iris Pre-Tonemap DLSS Ray
+     * Reconstruction runs at 1:1 native resolution (even with {@code dlssMode == OFF}),
+     * so DLSS-RR receives genuine subpixel samples for DLAA anti-aliasing.
+     */
+    private boolean shouldApplyProjectionJitter(LinRtxConfig cfg) {
+        if (activeF1HideGui) {
+            return false;
+        }
+        if (cfg.dlssMode != DlssMode.OFF) {
+            return true;
+        }
+        if (!nativeReady || !statusSnapshot.dlssdSupported()
+                || !cfg.preTonemapIrisDenoise || !IrisCompat.isPackInUse()) {
+            return false;
+        }
+        boolean wantPreRr = cfg.rrMode == RayReconstructionMode.ON
+            || (cfg.rrMode == RayReconstructionMode.AUTO && cfg.denoiseMode != DenoiseMode.OFF);
+        // Only jitter when DLSS-OFF if the active shaderpack actually invokes the pre-tonemap
+        // DLSS-RR hook (e.g. CineX / Camellia), preventing uncompensated +/-0.5px jitter on
+        // standard Iris shaderpacks that do not run composite19 pre-tonemap denoising.
+        return wantPreRr && preTonemapRrActivePrevFrame;
     }
 
     public static void onIrisCompositeStageBegin(String stageName, Object renderTargets) {
@@ -452,6 +503,13 @@ public final class LinRtxPipeline {
         if (!c5.valid() || !c7.valid() || !c8.valid()) {
             return;
         }
+        // Optional LabPBR material guide (colortex2 RGBA16F/RGBA32F: .r=roughness, .g=F0/metal, .b=emit, .a=AO)
+        IrisCompat.TargetInfo c2 = IrisCompat.inspectRenderTarget(renderTargets, 2);
+        String packLower = IrisCompat.getCurrentPackName().toLowerCase(Locale.ROOT);
+        boolean hasLabPbrMat = c2.valid()
+            && c2.width() == c7.width() && c2.height() == c7.height()
+            && isSupportedPreTonemapFmt(c2.internalGlFormat())
+            && !packLower.contains("camellia");
 
         // Capture Y-flipped Vulkan top-left G-buffer guides before composite20+ mutates buffers
         if (nativeReady
@@ -460,14 +518,18 @@ public final class LinRtxPipeline {
                 && activeRenderW > 0 && activeRenderH > 0) {
             int albedoFmt = normalizeGuideColorFmt(c8.internalGlFormat());
             int normalsFmt = normalizeGuideNormalsFmt(c7.internalGlFormat());
-            targets.ensureGuideTextures(activeRenderW, activeRenderH, albedoFmt, normalsFmt, 0, 0);
+            int materialFmt = hasLabPbrMat ? normalizeGuideNormalsFmt(c2.internalGlFormat()) : 0;
+            targets.ensureGuideTextures(activeRenderW, activeRenderH, albedoFmt, normalsFmt, 0, 0, materialFmt);
             quadPass.memoryBarrierAll();
             quadPass.copyToTexture(c8.mainTexGlId(), targets.diffuseAlbedoTex(), activeRenderW, activeRenderH, true);
             quadPass.copyToTexture(c7.mainTexGlId(), targets.normalsTex(), activeRenderW, activeRenderH, true);
+            if (hasLabPbrMat && targets.materialTex() > 0) {
+                quadPass.copyToTexture(c2.mainTexGlId(), targets.materialTex(), activeRenderW, activeRenderH, true);
+            }
             irisGuidesCapturedThisFrame = true;
         }
 
-        // Pre-tonemap linear HDR DLSS-RR / SVGF on Camellia colortex5 before Bloom & AgX
+        // Pre-tonemap linear HDR DLSS-RR / SVGF on path-traced colortex5 before Bloom & AgX
         boolean wantPreRr = nativeReady
             && statusSnapshot.dlssdSupported()
             && (cfg.rrMode == RayReconstructionMode.ON
@@ -487,14 +549,16 @@ public final class LinRtxPipeline {
                 quadPass.copyImageDirect(c5.mainTexGlId(), targets.rawHdrBackupTex(), cw, ch);
 
                 boolean hasDh = ensureDhSnapshotThisFrame(cfg);
-                float jx = activeF1HideGui ? 0.0f : jitter.currentX();
-                float jy = activeF1HideGui ? 0.0f : jitter.currentY();
+                float jx = activeProjectionJitter ? jitter.currentX() : 0.0f;
+                float jy = activeProjectionJitter ? jitter.currentY() : 0.0f;
                 boolean useTopLeftVk = wantPreRr && cw == activeRenderW && ch == activeRenderH;
 
                 int albTexId = 0;
                 int albFmt = 0;
                 int normTexId = 0;
                 int normFmt = 0;
+                int matTexId = 0;
+                int matFmt = 0;
 
                 if (useTopLeftVk) {
                     targets.ensureRenderTextures(cw, ch, GL30.GL_RGBA16F);
@@ -519,6 +583,10 @@ public final class LinRtxPipeline {
                         albFmt = targets.guideDiffuseFmt();
                         normTexId = targets.normalsTex();
                         normFmt = targets.guideNormalsFmt();
+                        if (hasLabPbrMat && targets.materialTex() > 0) {
+                            matTexId = targets.materialTex();
+                            matFmt = targets.guideMaterialFmt();
+                        }
                     }
                 } else {
                     quadPass.runPreTonemapDepthMvPass(
@@ -541,12 +609,16 @@ public final class LinRtxPipeline {
                         albFmt = c8.internalGlFormat();
                         normTexId = c7.mainTexGlId();
                         normFmt = c7.internalGlFormat();
+                        if (hasLabPbrMat) {
+                            matTexId = c2.mainTexGlId();
+                            matFmt = c2.internalGlFormat();
+                        }
                     }
                 }
 
                 MemorySegment dseg = populatePreTonemapSegment(
                     cfg, c5.mainTexGlId(), cw, ch, cfmt,
-                    albTexId, albFmt, normTexId, normFmt,
+                    albTexId, albFmt, normTexId, normFmt, matTexId, matFmt,
                     useTopLeftVk, wantPreRr, jx, jy
                 );
 
@@ -566,6 +638,8 @@ public final class LinRtxPipeline {
     }
 
     private boolean preTonemapRrUsedThisFrame = false;
+    private boolean preTonemapRrActivePrevFrame = false;
+    private boolean activeProjectionJitter = false;
     private boolean wasF1HideGuiIris = false;
     private boolean activeF1HideGui = false;
     private boolean wasFlashbackExporting = false;
@@ -581,6 +655,8 @@ public final class LinRtxPipeline {
         int albFmt,
         int normTexId,
         int normFmt,
+        int matTexId,
+        int matFmt,
         boolean useTopLeftVk,
         boolean wantPreRr,
         float jx,
@@ -641,10 +717,12 @@ public final class LinRtxPipeline {
         dseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 504, lastFrameTimeMs);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 508, cfg.denoiseNoiseThreshold);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 512, cameraTracker.isCameraStatic() ? 1 : 0);
-        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 516, cfg.autoStopAccum ? 1 : 0);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 516, (cfg.autoStopAccum && !activeFlashbackExport) ? 1 : 0);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 520, cfg.autoStopFrames);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 524,
             activeFlashbackExport ? LinRtxNative.LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT : 0);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 528, matTexId);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 532, matFmt);
         return dseg;
     }
 
@@ -701,6 +779,7 @@ public final class LinRtxPipeline {
      */
     public RenderTarget endWorldFrame(RenderTarget currentMainTarget) {
         restorePreTonemapBackupIfPending();
+        preTonemapRrActivePrevFrame = preTonemapRrUsedThisFrame;
         activeWorldFrame = false;
         LinRtxConfig cfg = LinRtxConfig.get();
         RenderTarget worldTarget = currentMainTarget;
@@ -744,8 +823,8 @@ public final class LinRtxPipeline {
                 worldDepthGl,
                 activeMcReverseZ,
                 activeMcZeroToOne,
-                activeF1HideGui ? 0.0f : jitter.currentX(),
-                activeF1HideGui ? 0.0f : jitter.currentY(),
+                activeProjectionJitter ? jitter.currentX() : 0.0f,
+                activeProjectionJitter ? jitter.currentY() : 0.0f,
                 dhSnapshot,
                 hasDh,
                 cameraTracker,
@@ -803,7 +882,16 @@ public final class LinRtxPipeline {
      * @return {@code true} if LinRTX handled swap/present itself (caller should cancel default glfwSwapBuffers),
      *         {@code false} for zero-overhead vanilla passthrough.
      */
+    private GpuTextureView lastBlittedTextureView;
+
+    public void recordPresentedTexture(GpuTextureView view) {
+        this.lastBlittedTextureView = view;
+    }
+
     public boolean presentFrame(long windowHandle, int swapW, int swapH) {
+        GpuTextureView blittedView = this.lastBlittedTextureView;
+        this.lastBlittedTextureView = null;
+
         Minecraft mc = Minecraft.getInstance();
         LinRtxConfig cfg = LinRtxConfig.get();
 
@@ -811,7 +899,13 @@ public final class LinRtxPipeline {
             ensureNativeInitialized(mc, cfg);
         }
 
-        boolean wantWorldFg = worldRenderedThisFrame && !activeFlashbackExport
+        RenderTarget mainTarget = mc.gameRenderer.mainRenderTarget();
+        GpuTexture mainTex = mainTarget != null ? mainTarget.getColorTexture() : null;
+        GpuTexture blittedTex = (blittedView != null && !blittedView.isClosed()) ? blittedView.texture() : null;
+        boolean usingExternalComposite = (blittedTex != null && blittedTex != mainTex);
+        GpuTexture presentTex = blittedTex != null ? blittedTex : mainTex;
+
+        boolean wantWorldFg = !usingExternalComposite && worldRenderedThisFrame && !activeFlashbackExport
             && cfg.fgMode != FrameGenMode.OFF && depthMvecReadyThisFrame;
         boolean wantHdr = cfg.hdrEngine != HdrEngineMode.OFF;
         boolean wantVkSwap = cfg.presentBackend == PresentBackend.VULKAN_HDR;
@@ -821,19 +915,18 @@ public final class LinRtxPipeline {
             return false;
         }
 
-        RenderTarget mainTarget = mc.gameRenderer.mainRenderTarget();
-        if (mainTarget == null) {
+        if (presentTex == null) {
             worldRenderedThisFrame = false;
             return false;
         }
-        int backbufferColorGl = glTexId(mainTarget.getColorTexture());
+        int backbufferColorGl = glTexId(presentTex);
         if (backbufferColorGl <= 0) {
             worldRenderedThisFrame = false;
             return false;
         }
 
-        int displayW = Math.max(16, mainTarget.width);
-        int displayH = Math.max(16, mainTarget.height);
+        int displayW = Math.max(16, presentTex.getWidth(0));
+        int displayH = Math.max(16, presentTex.getHeight(0));
         activeDisplayW = displayW;
         activeDisplayH = displayH;
         if (activeRenderW <= 0 || activeRenderH <= 0) {
@@ -841,7 +934,7 @@ public final class LinRtxPipeline {
             activeRenderH = displayH;
         }
 
-        boolean hdrInput = worldRenderedThisFrame && colorIsHdrThisFrame;
+        boolean hdrInput = !usingExternalComposite && worldRenderedThisFrame && colorIsHdrThisFrame;
         int inputFmt = hdrInput ? GL30.GL_RGBA16F : GL11.GL_RGBA8;
         int stage2Fmt = resolveStage2GlFormat(cfg, hdrInput);
         targets.ensureDisplayTextures(displayW, displayH, inputFmt, stage2Fmt);
@@ -948,7 +1041,7 @@ public final class LinRtxPipeline {
             : 0;
         // Pre-Tonemap DLSS-RR already un-jittered colortex5 -> colortex0; passing non-zero jitter
         // into Stage-1 DLSS-SR on an already-unjittered color buffer breaks static-camera AA.
-        boolean zeroStage1Jitter = activeF1HideGui || preTonemapRrUsedThisFrame;
+        boolean zeroStage1Jitter = !activeProjectionJitter || preTonemapRrUsedThisFrame;
 
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 4, activeRenderW);
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 8, activeRenderH);

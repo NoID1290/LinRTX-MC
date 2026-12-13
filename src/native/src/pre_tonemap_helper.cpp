@@ -23,7 +23,7 @@ struct GuidePushConstants {
     uint32_t reverseZ;
     float nearPlane;
     float farPlane;
-    uint32_t pad0;
+    uint32_t hasMaterial;
     uint32_t pad1;
     uint32_t pad2;
     float viewRow0[4];
@@ -51,7 +51,7 @@ bool PreTonemapHelper::ensureInit(VkNgxContext& ctx, std::string& outError) {
         return true;
     }
     if (!guideCompletePass_.initMulti(ctx.device, kGuideCompleteSpv, sizeof(kGuideCompleteSpv),
-                                      4, 4, sizeof(GuidePushConstants))) {
+                                      5, 4, sizeof(GuidePushConstants))) {
         outError = "Failed to initialize guide_complete compute pass";
         return false;
     }
@@ -154,6 +154,7 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
                                       SharedTexture& depthIn,
                                       SharedTexture* explicitAlbedo,
                                       SharedTexture* explicitNormals,
+                                      SharedTexture* explicitMaterial,
                                       bool normalsAreWorld,
                                       bool normalsPacked01,
                                       bool reverseZ,
@@ -193,6 +194,11 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
+    if (explicitMaterial && explicitMaterial->valid()) {
+        ctx.cmdBarrier(cmd, *explicitMaterial, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
 
     SharedTexture* outs[4] = {&texGuideAlb_, &texGuideSpec_, &texGuideNorm_, &texGuideRough_};
     for (SharedTexture* t : outs) {
@@ -206,6 +212,7 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
     pc.height = h;
     pc.hasAlbedo = (explicitAlbedo && explicitAlbedo->valid()) ? 1u : 0u;
     pc.hasNormals = (explicitNormals && explicitNormals->valid()) ? 1u : 0u;
+    pc.hasMaterial = (explicitMaterial && explicitMaterial->valid()) ? 1u : 0u;
     pc.normalsAreWorld = normalsAreWorld ? 1u : 0u;
     pc.normalsPacked01 = normalsPacked01 ? 1u : 0u;
     pc.reverseZ = reverseZ ? 1u : 0u;
@@ -222,16 +229,17 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
         pc.viewRow2[2] = 1.0f;
     }
 
-    const SharedTexture* samplers[4] = {
+    const SharedTexture* samplers[5] = {
         &colorIn,
         &depthIn,
         pc.hasAlbedo ? explicitAlbedo : &fallbackDummy_,
-        pc.hasNormals ? explicitNormals : &fallbackDummy_
+        pc.hasNormals ? explicitNormals : &fallbackDummy_,
+        pc.hasMaterial ? explicitMaterial : &fallbackDummy_
     };
     const SharedTexture* storages[4] = {
         &texGuideAlb_, &texGuideSpec_, &texGuideNorm_, &texGuideRough_
     };
-    guideCompletePass_.dispatchMulti(cmd, ctx.device, samplers, 4, storages, 4, w, h, &pc, sizeof(pc));
+    guideCompletePass_.dispatchMulti(cmd, ctx.device, samplers, 5, storages, 4, w, h, &pc, sizeof(pc));
 
     outAlb = &texGuideAlb_;
     outSpec = &texGuideSpec_;

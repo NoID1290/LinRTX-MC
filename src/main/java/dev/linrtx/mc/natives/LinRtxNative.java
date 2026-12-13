@@ -123,7 +123,7 @@ public final class LinRtxNative {
     public static final int LINRTX_FRAME_FLAG_FLASHBACK_EXPORT     = 1 << 2;
     public static final int LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT   = 1 << 0;
 
-    // LinRtxDenoiseConfig (528 bytes)
+    // LinRtxDenoiseConfig (536 bytes)
     public static final StructLayout DENOISE_CONFIG_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("width"),                 // 4
@@ -173,7 +173,9 @@ public final class LinRtxNative {
         ValueLayout.JAVA_INT.withName("cameraStatic"),          // 512
         ValueLayout.JAVA_INT.withName("autoStopEnabled"),       // 516
         ValueLayout.JAVA_INT.withName("autoStopFrames"),        // 520
-        ValueLayout.JAVA_INT.withName("flags")                  // 524
+        ValueLayout.JAVA_INT.withName("flags"),                 // 524
+        ValueLayout.JAVA_INT.withName("materialTexGlId"),       // 528
+        ValueLayout.JAVA_INT.withName("materialFormatGl")       // 532
     );
 
     // LinRtxStatus (1368 bytes)

@@ -5,11 +5,12 @@ layout(set = 0, binding = 0) uniform sampler2D uColorTex;
 layout(set = 0, binding = 1) uniform sampler2D uDepthTex;
 layout(set = 0, binding = 2) uniform sampler2D uAlbedoOptTex;
 layout(set = 0, binding = 3) uniform sampler2D uNormalsOptTex;
+layout(set = 0, binding = 4) uniform sampler2D uMaterialOptTex;
 
-layout(set = 0, binding = 4) writeonly uniform image2D uOutDiffuseAlbedo;
-layout(set = 0, binding = 5) writeonly uniform image2D uOutSpecularAlbedo;
-layout(set = 0, binding = 6) writeonly uniform image2D uOutNormals;
-layout(set = 0, binding = 7) writeonly uniform image2D uOutRoughness;
+layout(set = 0, binding = 5) writeonly uniform image2D uOutDiffuseAlbedo;
+layout(set = 0, binding = 6) writeonly uniform image2D uOutSpecularAlbedo;
+layout(set = 0, binding = 7) writeonly uniform image2D uOutNormals;
+layout(set = 0, binding = 8) writeonly uniform image2D uOutRoughness;
 
 layout(push_constant) uniform PushConstants {
     uint width;
@@ -21,7 +22,7 @@ layout(push_constant) uniform PushConstants {
     uint reverseZ;
     float nearPlane;
     float farPlane;
-    uint pad0;
+    uint hasMaterial;
     uint pad1;
     uint pad2;
     vec4 viewRow0;
@@ -118,14 +119,39 @@ void main() {
     vec3 specAlb = vec3(0.0);
     float rough = 1.0;
     if (!sky) {
-        if (isWater) {
-            diffAlb = mix(diffAlb, vec3(0.02, 0.05, 0.06), 0.70);
-            specAlb = vec3(0.025);
-            rough = 0.06;
-        } else {
-            float luma = dot(diffAlb, vec3(0.2126, 0.7152, 0.0722));
-            specAlb = vec3(mix(0.04, 0.09, clamp(luma, 0.0, 1.0)));
-            rough = mix(0.82, 0.42, clamp(luma, 0.0, 1.0));
+        bool usedLabPbr = false;
+        if (pc.hasMaterial != 0u) {
+            vec4 m = texelFetch(uMaterialOptTex, ipx, 0);
+            bool mValid = !any(isnan(m)) && !any(isinf(m)) &&
+                          (m.r > 0.005 || m.g > 0.005 || m.a > 0.005);
+            if (mValid) {
+                rough = clamp(m.r, 0.02, 1.0);
+                float f0Param = clamp(m.g, 0.0, 1.0);
+                bool isMetal = (f0Param >= 229.5 / 255.0);
+                if (isWater) {
+                    diffAlb = mix(diffAlb, vec3(0.02, 0.05, 0.06), 0.70);
+                    specAlb = vec3(max(0.025, clamp(f0Param, 0.02, 0.25)));
+                    rough = min(rough, 0.08);
+                } else if (isMetal) {
+                    // Conductors: specular albedo carries base reflectance; diffuse albedo is zero
+                    specAlb = clamp(max(diffAlb, vec3(0.04)), vec3(0.04), vec3(1.0));
+                    diffAlb = vec3(0.0);
+                } else {
+                    specAlb = vec3(clamp(f0Param, 0.02, 0.25));
+                }
+                usedLabPbr = true;
+            }
+        }
+        if (!usedLabPbr) {
+            if (isWater) {
+                diffAlb = mix(diffAlb, vec3(0.02, 0.05, 0.06), 0.70);
+                specAlb = vec3(0.025);
+                rough = 0.06;
+            } else {
+                float luma = dot(diffAlb, vec3(0.2126, 0.7152, 0.0722));
+                specAlb = vec3(mix(0.04, 0.09, clamp(luma, 0.0, 1.0)));
+                rough = mix(0.82, 0.42, clamp(luma, 0.0, 1.0));
+            }
         }
     }
 

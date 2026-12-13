@@ -12,7 +12,8 @@
     "SkyRendererMixin",
     "IrisCompositeMixin",
     "IrisColorSpaceMixin",
-    "IrisUniformsMixin"
+    "IrisUniformsMixin",
+    "FlashbackExportMixin"
   ],
   "injectors": {
     "defaultRequire": 1

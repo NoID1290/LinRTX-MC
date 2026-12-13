@@ -14,10 +14,12 @@ import java.util.Set;
  */
 public final class LinRtxMixinPlugin implements IMixinConfigPlugin {
     private boolean irisLoaded;
+    private boolean flashbackLoaded;
 
     @Override
     public void onLoad(String mixinPackage) {
         this.irisLoaded = FabricLoader.getInstance().isModLoaded("iris");
+        this.flashbackLoaded = FabricLoader.getInstance().isModLoaded("flashback");
     }
 
     @Override
@@ -31,6 +33,9 @@ public final class LinRtxMixinPlugin implements IMixinConfigPlugin {
                 || mixinClassName.endsWith(".IrisColorSpaceMixin")
                 || mixinClassName.endsWith(".IrisUniformsMixin")) {
             return irisLoaded;
+        }
+        if (mixinClassName.endsWith(".FlashbackExportMixin")) {
+            return flashbackLoaded;
         }
         return true;
     }

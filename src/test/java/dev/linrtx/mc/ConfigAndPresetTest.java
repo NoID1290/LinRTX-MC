@@ -33,6 +33,7 @@ class ConfigAndPresetTest {
         cfg.f1AccumFadeSamples = 999;     // clamp to 256
         cfg.autoStopAccum = false;
         cfg.autoStopFrames = 2;           // clamp to 8
+        cfg.flashbackSubFrames = 99;      // clamp to 16
         cfg.neuralMode = NeuralEngineMode.AUTO;
         cfg.neuralStyle = NeuralStyle.CINEMATIC;
         cfg.neuralPreset = NeuralPreset.SMALL_FP8;
@@ -65,6 +66,7 @@ class ConfigAndPresetTest {
         assertEquals(256, reloaded.f1AccumFadeSamples);
         assertFalse(reloaded.autoStopAccum);
         assertEquals(8, reloaded.autoStopFrames);
+        assertEquals(16, reloaded.flashbackSubFrames);
         assertEquals(NeuralEngineMode.AUTO, reloaded.neuralMode);
         assertEquals(NeuralStyle.CINEMATIC, reloaded.neuralStyle);
         assertEquals(NeuralPreset.SMALL_FP8, reloaded.neuralPreset);

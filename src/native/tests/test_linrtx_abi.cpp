@@ -36,7 +36,7 @@ int main() {
     static_assert(offsetof(LinRtxFrameConfig, autoStopFrames) == 656);
     static_assert(offsetof(LinRtxFrameConfig, autoStopSensitivity) == 660);
 
-    static_assert(sizeof(LinRtxDenoiseConfig) == 528);
+    static_assert(sizeof(LinRtxDenoiseConfig) == 536);
     static_assert(offsetof(LinRtxDenoiseConfig, rrMode) == 96);
     static_assert(offsetof(LinRtxDenoiseConfig, inputsTopLeftVk) == 108);
     static_assert(offsetof(LinRtxDenoiseConfig, f1AccumActive) == 112);
@@ -49,6 +49,8 @@ int main() {
     static_assert(offsetof(LinRtxDenoiseConfig, autoStopEnabled) == 516);
     static_assert(offsetof(LinRtxDenoiseConfig, autoStopFrames) == 520);
     static_assert(offsetof(LinRtxDenoiseConfig, flags) == 524);
+    static_assert(offsetof(LinRtxDenoiseConfig, materialTexGlId) == 528);
+    static_assert(offsetof(LinRtxDenoiseConfig, materialFormatGl) == 532);
 
     static_assert(sizeof(LinRtxStatus) == 1368);
     static_assert(offsetof(LinRtxStatus, gpuName) == 64);

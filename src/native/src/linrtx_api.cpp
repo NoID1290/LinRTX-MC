@@ -2,6 +2,7 @@
 
 #include "dlss_fg.hpp"
 #include "dlss_nr.hpp"
+#include "light_change_detector.hpp"
 #include "pre_tonemap_helper.hpp"
 #include "static_autostop.hpp"
 #include "dlss_rr.hpp"
@@ -86,6 +87,7 @@ struct EngineState {
     SvgfDenoiser svgf;
     PreTonemapHelper preTonemap;
     StaticAutoStop staticAutoStop;
+    LightChangeDetector lightChangeDetector;
     DlssSrEngine dlssSr;
     DlssRrEngine dlssRr;
     DlssFgEngine dlssFg;
@@ -120,10 +122,12 @@ struct EngineState {
     SharedTexture texPreMvecIn;
     SharedTexture texPreAlbedoIn;
     SharedTexture texPreNormalsIn;
+    SharedTexture texPreMaterialIn;
 
     SharedTexture* lastRealFrameTex = nullptr;
     uint32_t lastGeneratedCount = 0;
     bool depthMvecFreshThisFrame = false;
+    bool preTonemapLightResetPending = false;
 
     LinRtxStatus status{};
 
@@ -175,6 +179,7 @@ struct EngineState {
         ctx.destroySharedTexture(texPreMvecIn);
         ctx.destroySharedTexture(texPreAlbedoIn);
         ctx.destroySharedTexture(texPreNormalsIn);
+        ctx.destroySharedTexture(texPreMaterialIn);
         for (auto& t : texInterpOut) {
             ctx.destroySharedTexture(t);
         }
@@ -225,6 +230,7 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
         s.presenter.destroy(s.ctx);
         s.destroyAllTextures();
         ngxWorker().run([&]() {
+            s.lightChangeDetector.destroy(s.ctx);
             s.staticAutoStop.destroy(s.ctx);
             s.preTonemap.destroy(s.ctx);
             s.svgf.destroy(s.ctx);
@@ -379,8 +385,11 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     const bool preRrActive = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE) != 0u;
     const bool camStatic = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_CAMERA_STATIC) != 0u;
     const bool flashbackExport = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_FLASHBACK_EXPORT) != 0u;
+    const bool consumePreLightReset = s.preTonemapLightResetPending && preRrActive;
+    s.preTonemapLightResetPending = false;
     const float autoSens = (frame->autoStopSensitivity > 0.004f) ? frame->autoStopSensitivity : 0.03f;
-    const bool stage1AutoStopEligible = !preRrActive && (wantUpscale || wantDenoise) && (frame->autoStopEnabled != 0u);
+    // Never freeze offline Flashback exports with Static Auto-Stop
+    const bool stage1AutoStopEligible = !preRrActive && !flashbackExport && (wantUpscale || wantDenoise) && (frame->autoStopEnabled != 0u);
     StaticAutoStop::Decision stage1AutoDec = s.staticAutoStop.evaluateDecision(
         0u,
         stage1AutoStopEligible,
@@ -581,7 +590,7 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
                 const bool normPacked = (frame->normalsFormatGl == kGlRgba8 || frame->normalsFormatGl == 0x8C43);
                 if (!s.preTonemap.completeGuides(
                         s.ctx, s.ctx.cmdBuf, frame->renderWidth, frame->renderHeight,
-                        s.texColorIn, s.texDepthIn, rrAlb, rrNorm,
+                        s.texColorIn, s.texDepthIn, rrAlb, rrNorm, nullptr,
                         frame->gbufferNormalsAreWorld != 0, normPacked,
                         frame->depthInverted != 0,
                         frame->cameraNear > 0.0f ? frame->cameraNear : 0.05f,
@@ -609,8 +618,12 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
         }
 
         if (!upscaledOk && trySr) {
+            LinRtxFrameConfig srFrame = *frame;
+            if (consumePreLightReset) {
+                srFrame.resetHistory = 1;
+            }
             if (!s.dlssSr.evaluate(
-                    s.ctx, s.ctx.cmdBuf, *frame,
+                    s.ctx, s.ctx.cmdBuf, srFrame,
                     *srcForSr, s.texDepthIn, s.texMvecIn, s.texDlssOut,
                     activePreset, err, errCode)) {
                 if (!usedDenoiser && !wantNeural) {
@@ -811,12 +824,13 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
     s.ctx.waitGpuIdleFence();
+    s.preTonemapLightResetPending = false;
 
     const bool preFlashback = (cfg->flags & LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT) != 0u;
     const VkFormat preFrozenFmt = (topLeftVk && wantRr) ? VK_FORMAT_R16G16B16A16_SFLOAT : outVk;
     const StaticAutoStop::Decision preAutoDec = s.staticAutoStop.evaluateDecision(
         1u,
-        cfg->autoStopEnabled != 0u,
+        !preFlashback && (cfg->autoStopEnabled != 0u),
         cfg->autoStopFrames ? cfg->autoStopFrames : 48u,
         0.032f,
         cfg->cameraStatic != 0u,
@@ -833,6 +847,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
 
     const bool hasAlb = (cfg->diffuseAlbedoTexGlId != 0);
     const bool hasNorm = (cfg->normalsTexGlId != 0);
+    const bool hasMat = (cfg->materialTexGlId != 0);
     if (okAlloc && hasAlb) {
         VkFormat aVk = VK_FORMAT_R8G8B8A8_UNORM;
         GLenum aGl = kGlRgba8;
@@ -845,13 +860,19 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
         mapGlFormatToVk(cfg->normalsFormatGl, VK_FORMAT_R16G16B16A16_SFLOAT, kGlRgba16f, nVk, nGl);
         okAlloc = s.ensureTex(s.texPreNormalsIn, cfg->width, cfg->height, nVk, kSrvUsage, nGl, true);
     }
+    if (okAlloc && hasMat) {
+        VkFormat mVk = VK_FORMAT_R16G16B16A16_SFLOAT;
+        GLenum mGl = kGlRgba16f;
+        mapGlFormatToVk(cfg->materialFormatGl, VK_FORMAT_R16G16B16A16_SFLOAT, kGlRgba16f, mVk, mGl);
+        okAlloc = s.ensureTex(s.texPreMaterialIn, cfg->width, cfg->height, mVk, kSrvUsage, mGl, true);
+    }
 
     if (!okAlloc) {
         s.setStatusError(-3, "Failed to allocate pre-tonemap denoise textures");
         return -3;
     }
 
-    SharedTexture* glInTexs[6]{};
+    SharedTexture* glInTexs[7]{};
     uint32_t glInCount = 0;
     s.ctx.copyGlToShared(cfg->hdrColorTexGlId, s.texPreHdrIn, cfg->width, cfg->height);
     glInTexs[glInCount++] = &s.texPreHdrIn;
@@ -867,6 +888,10 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
         s.ctx.copyGlToShared(cfg->normalsTexGlId, s.texPreNormalsIn, cfg->width, cfg->height);
         glInTexs[glInCount++] = &s.texPreNormalsIn;
     }
+    if (hasMat) {
+        s.ctx.copyGlToShared(cfg->materialTexGlId, s.texPreMaterialIn, cfg->width, cfg->height);
+        glInTexs[glInCount++] = &s.texPreMaterialIn;
+    }
 
     const bool glSignaled = s.ctx.signalGlToVkSemaphore(glInTexs, glInCount);
 
@@ -874,19 +899,73 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     bool vkSignaledGl = false;
     bool usedPreRr = false;
     bool usedPreSvgf = false;
+    bool lightJumpReset = false;
     int32_t activeRrPreset = cfg->rrPreset;
     static uint32_t preRrErrLogCount = 0;
+    static uint32_t lightResetLogCount = 0;
 
     const int32_t rc = ngxWorker().run([&]() -> int32_t {
-        if (!s.ctx.beginCommands(glSignaled)) {
-            err = "beginCommands failed for pre-tonemap denoise";
-            return -4;
-        }
-
         SharedTexture* preHdrVk = nullptr;
         SharedTexture* denoisedSrc = nullptr;
         bool resolveFlipY = topLeftVk;
         SharedTexture* frozenPre = preAutoDec.useFrozenOutput ? s.staticAutoStop.frozenTexture(1u) : nullptr;
+        bool needWaitGlSem = glSignaled;
+        bool preHdrPrepared = false;
+
+        if (cfg->resetHistory != 0u) {
+            s.lightChangeDetector.reset();
+        } else if (!frozenPre && topLeftVk && wantRr) {
+            const bool haveLightHist =
+                s.lightChangeDetector.hasHistoryFor(cfg->width, cfg->height, VK_FORMAT_R16G16B16A16_SFLOAT);
+            if (preFlashback && haveLightHist) {
+                // Offline Flashback export: run <0.05ms motion-compensated tiled lighting-jump
+                // detector synchronously on sub-frame 0 so lamp switches snap immediately without
+                // smearing across 24fps frames, then remaining sub-frames converge cleanly.
+                if (!s.ctx.beginCommands(needWaitGlSem)) {
+                    err = "beginCommands failed for Flashback lighting-change pre-pass";
+                    return -4;
+                }
+                needWaitGlSem = false;
+                if (!s.preTonemap.prepareColorForRr(s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
+                                                    true /*flipY GL->VK*/, s.texPreHdrIn, preHdrVk, err)) {
+                    s.ctx.endAndSubmitCommands(false, true);
+                    return -5;
+                }
+                preHdrPrepared = true;
+                std::string lcErr;
+                s.lightChangeDetector.recordDetectPass(
+                    s.ctx, s.ctx.cmdBuf, *preHdrVk, s.texPreDepthIn, s.texPreMvecIn,
+                    true,
+                    cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f,
+                    cfg->cameraFar > 1.0f ? cfg->cameraFar : 256.0f,
+                    lcErr);
+                if (!s.ctx.endAndSubmitCommands(false, true)) {
+                    err = "endAndSubmitCommands failed for Flashback lighting-change pre-pass";
+                    return -6;
+                }
+                LightJumpResult lj = s.lightChangeDetector.evaluateReadback(true);
+                lightJumpReset = lj.shouldReset;
+                if (lightJumpReset && lightResetLogCount < 16) {
+                    ++lightResetLogCount;
+                    logNative("lightChange: Flashback reset triggered (valid=%u changed=%.1f%% meanShift=%.3f)",
+                              lj.validTiles, lj.changedRatio * 100.0f, lj.meanShift);
+                }
+            } else if (!preFlashback) {
+                // Live gameplay: zero-stall 1-frame-pipelined readback
+                LightJumpResult lj = s.lightChangeDetector.evaluateReadback(false);
+                lightJumpReset = lj.shouldReset;
+                if (lightJumpReset && lightResetLogCount < 16) {
+                    ++lightResetLogCount;
+                    logNative("lightChange: live reset triggered (valid=%u netDir=%.1f%% absMeanShift=%.3f)",
+                              lj.validTiles, lj.changedRatio * 100.0f, lj.meanShift);
+                }
+            }
+        }
+
+        if (!s.ctx.beginCommands(needWaitGlSem)) {
+            err = "beginCommands failed for pre-tonemap denoise";
+            return -4;
+        }
 
         if (frozenPre) {
             std::string detErr;
@@ -904,7 +983,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
             usedPreSvgf = !wantRr;
             resolveFlipY = topLeftVk;
         } else {
-        if (topLeftVk) {
+        if (topLeftVk && !preHdrPrepared) {
             if (!s.preTonemap.prepareColorForRr(s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
                                                 true /*flipY GL->VK*/, s.texPreHdrIn, preHdrVk, err)) {
                 s.ctx.endAndSubmitCommands(false, true);
@@ -913,6 +992,19 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
         }
 
         if (wantRr && preHdrVk) {
+            // In live gameplay, record zero-stall pipelined light-change detection against
+            // previous frame's denoised output before DLSS-RR runs and updates it.
+            if (!preFlashback && cfg->resetHistory == 0u &&
+                s.lightChangeDetector.hasHistoryFor(cfg->width, cfg->height, VK_FORMAT_R16G16B16A16_SFLOAT)) {
+                std::string lcErr;
+                s.lightChangeDetector.recordDetectPass(
+                    s.ctx, s.ctx.cmdBuf, *preHdrVk, s.texPreDepthIn, s.texPreMvecIn,
+                    true,
+                    cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f,
+                    cfg->cameraFar > 1.0f ? cfg->cameraFar : 256.0f,
+                    lcErr);
+            }
+
             const bool normPacked = (cfg->normalsFormatGl == kGlRgba8 || cfg->normalsFormatGl == 0x8C43);
             SharedTexture* gAlb = nullptr;
             SharedTexture* gSpec = nullptr;
@@ -924,6 +1016,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
                     *preHdrVk, s.texPreDepthIn,
                     hasAlb ? &s.texPreAlbedoIn : nullptr,
                     hasNorm ? &s.texPreNormalsIn : nullptr,
+                    hasMat ? &s.texPreMaterialIn : nullptr,
                     cfg->normalsAreWorld != 0, normPacked, true,
                     cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f,
                     cfg->cameraFar > 1.0f ? cfg->cameraFar : 256.0f,
@@ -943,7 +1036,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
                 rrFrame.mvScaleX = static_cast<float>(cfg->width);
                 rrFrame.mvScaleY = static_cast<float>(cfg->height);
                 rrFrame.frameTimeMs = (cfg->frameTimeMs > 0.0f) ? cfg->frameTimeMs : 16.666f;
-                rrFrame.resetHistory = cfg->resetHistory;
+                rrFrame.resetHistory = (cfg->resetHistory != 0u || lightJumpReset) ? 1 : 0;
                 rrFrame.depthInverted = 1;
                 rrFrame.colorIsHdrInput = 1;
                 rrFrame.cameraNear = cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f;
@@ -976,6 +1069,11 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
                     usedPreRr = true;
                     denoisedSrc = preOutVk;
                     resolveFlipY = true;
+                    if (lightJumpReset) {
+                        s.preTonemapLightResetPending = true;
+                    }
+                    std::string lcCapErr;
+                    s.lightChangeDetector.recordCapture(s.ctx, s.ctx.cmdBuf, *preHdrVk, s.texPreDepthIn, lcCapErr);
                 } else {
                     if (preRrErrLogCount < 4) {
                         ++preRrErrLogCount;
@@ -1033,7 +1131,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
             resolveFlipY = topLeftVk;
         }
 
-        if (cfg->autoStopEnabled != 0u && denoisedSrc) {
+        if (!preFlashback && cfg->autoStopEnabled != 0u && denoisedSrc) {
             std::string detErr;
             s.staticAutoStop.recordDetectPass(
                 s.ctx, s.ctx.cmdBuf, 1u,
@@ -1431,6 +1529,7 @@ void linrtx_shutdown(void) {
     s.presenter.destroy(s.ctx);
     s.destroyAllTextures();
     ngxWorker().run([&]() {
+        s.lightChangeDetector.destroy(s.ctx);
         s.staticAutoStop.destroy(s.ctx);
         s.preTonemap.destroy(s.ctx);
         s.svgf.destroy(s.ctx);

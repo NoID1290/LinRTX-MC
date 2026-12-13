@@ -35,6 +35,7 @@ public:
                         SharedTexture& depthIn,
                         SharedTexture* explicitAlbedo,
                         SharedTexture* explicitNormals,
+                        SharedTexture* explicitMaterial,
                         bool normalsAreWorld,
                         bool normalsPacked01,
                         bool reverseZ,

@@ -46,12 +46,14 @@ public final class TargetManager {
     private int specularAlbedoTex = 0;
     private int normalsTex = 0;
     private int roughnessTex = 0;
+    private int materialTex = 0;
     private int guideW = 0;
     private int guideH = 0;
     private int guideDiffuseFmt = 0;
     private int guideSpecFmt = 0;
     private int guideNormalsFmt = 0;
     private int guideRoughFmt = 0;
+    private int guideMaterialFmt = 0;
 
     // Pre-tonemap Iris denoiser targets (GL bottom-up orientation)
     private int preDepthTex = 0;
@@ -133,11 +135,16 @@ public final class TargetManager {
     }
 
     public void ensureGuideTextures(int w, int h, int diffuseFmt, int normalsFmt, int specFmt, int roughFmt) {
+        ensureGuideTextures(w, h, diffuseFmt, normalsFmt, specFmt, roughFmt, 0);
+    }
+
+    public void ensureGuideTextures(int w, int h, int diffuseFmt, int normalsFmt, int specFmt, int roughFmt, int materialFmt) {
         if (guideW == w && guideH == h
                 && guideDiffuseFmt == diffuseFmt
                 && guideNormalsFmt == normalsFmt
                 && guideSpecFmt == specFmt
-                && guideRoughFmt == roughFmt) {
+                && guideRoughFmt == roughFmt
+                && guideMaterialFmt == materialFmt) {
             return;
         }
         destroyGuideTextures();
@@ -145,12 +152,14 @@ public final class TargetManager {
         if (normalsFmt != 0) normalsTex = allocTex2D(w, h, normalsFmt);
         if (specFmt != 0) specularAlbedoTex = allocTex2D(w, h, specFmt);
         if (roughFmt != 0) roughnessTex = allocTex2D(w, h, roughFmt);
+        if (materialFmt != 0) materialTex = allocTex2D(w, h, materialFmt);
         guideW = w;
         guideH = h;
         guideDiffuseFmt = diffuseFmt;
         guideNormalsFmt = normalsFmt;
         guideSpecFmt = specFmt;
         guideRoughFmt = roughFmt;
+        guideMaterialFmt = materialFmt;
     }
 
     public void ensurePreTonemapTextures(int w, int h, int hdrColorFmt) {
@@ -179,12 +188,14 @@ public final class TargetManager {
         specularAlbedoTex = deleteTex(specularAlbedoTex);
         normalsTex = deleteTex(normalsTex);
         roughnessTex = deleteTex(roughnessTex);
+        materialTex = deleteTex(materialTex);
         guideW = 0;
         guideH = 0;
         guideDiffuseFmt = 0;
         guideSpecFmt = 0;
         guideNormalsFmt = 0;
         guideRoughFmt = 0;
+        guideMaterialFmt = 0;
     }
 
     private void destroyPreTonemapTextures() {
@@ -263,10 +274,12 @@ public final class TargetManager {
     public int specularAlbedoTex() { return specularAlbedoTex; }
     public int normalsTex() { return normalsTex; }
     public int roughnessTex() { return roughnessTex; }
+    public int materialTex() { return materialTex; }
     public int guideDiffuseFmt() { return guideDiffuseFmt; }
     public int guideSpecFmt() { return guideSpecFmt; }
     public int guideNormalsFmt() { return guideNormalsFmt; }
     public int guideRoughFmt() { return guideRoughFmt; }
+    public int guideMaterialFmt() { return guideMaterialFmt; }
     public int preDepthTex() { return preDepthTex; }
     public int preMvecTex() { return preMvecTex; }
     public int rawHdrBackupTex() { return rawHdrBackupTex; }

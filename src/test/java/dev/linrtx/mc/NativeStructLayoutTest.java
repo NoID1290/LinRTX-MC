@@ -33,7 +33,7 @@ class NativeStructLayoutTest {
         assertEquals(656L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopFrames")));
         assertEquals(660L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopSensitivity")));
 
-        assertEquals(528L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteSize());
+        assertEquals(536L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteSize());
         assertEquals(64L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("temporalBlend")));
         assertEquals(88L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("cameraNear")));
         assertEquals(96L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("rrMode")));
@@ -48,6 +48,8 @@ class NativeStructLayoutTest {
         assertEquals(516L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopEnabled")));
         assertEquals(520L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopFrames")));
         assertEquals(524L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("flags")));
+        assertEquals(528L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("materialTexGlId")));
+        assertEquals(532L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("materialFormatGl")));
 
         assertEquals(1368L, LinRtxNative.STATUS_LAYOUT.byteSize());
         assertEquals(64L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("gpuName")));

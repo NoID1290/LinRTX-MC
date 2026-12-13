@@ -182,4 +182,32 @@ class HaltonAndCameraMathTest {
         assertEquals(expectedFov, tracker.cameraFovRadians(), 1e-4f);
         assertEquals(expectedAspect, tracker.cameraAspect(), 1e-4f);
     }
+
+    @Test
+    void gameRendererMixinWrapsOutsideSodiumProjectionCapture() throws Exception {
+        // @Mixin has CLASS retention, so inspect the compiled class bytecode via ASM.
+        final int[] priority = {1000};
+        try (var in = dev.linrtx.mc.mixin.GameRendererMixin.class.getResourceAsStream("GameRendererMixin.class")) {
+            assertNotNull(in, "GameRendererMixin.class must be on test classpath");
+            new org.objectweb.asm.ClassReader(in).accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                @Override
+                public org.objectweb.asm.AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                    if ("Lorg/spongepowered/asm/mixin/Mixin;".equals(descriptor)) {
+                        return new org.objectweb.asm.AnnotationVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public void visit(String name, Object value) {
+                                if ("priority".equals(name) && value instanceof Integer i) {
+                                    priority[0] = i;
+                                }
+                            }
+                        };
+                    }
+                    return null;
+                }
+            }, org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_DEBUG);
+        }
+        // MixinExtras @WrapOperation nests higher priority on the outer layer; Sodium uses default 1000.
+        assertTrue(priority[0] > 1000,
+            "GameRendererMixin priority (" + priority[0] + ") must exceed Sodium's 1000 so Halton jitter runs before sodium$setProjection");
+    }
 }

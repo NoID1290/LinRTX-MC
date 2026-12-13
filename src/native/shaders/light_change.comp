@@ -1,0 +1,116 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Motion-compensated 16x9 tiled illumination-step detector for DLSS-RR / DLSS-SR.
+// Samples a 12x12 stratified grid (144 taps/tile = 20,736 taps) comparing current
+// raw 1-SPP linear HDR against motion-reprojected previous raw 1-SPP linear HDR
+// using exact integer texelFetch on both frames. Comparing identical 1-SPP
+// distributions with identical soft Reinhard compression guarantees ZERO Jensen
+// bias on steady scenes (even under heavy path-tracing noise) while instantly
+// detecting real room-wide lighting switches (e.g. redstone lamps ON/OFF).
+layout(set = 0, binding = 0) uniform sampler2D uCurrRawHdrTex;
+layout(set = 0, binding = 1) uniform sampler2D uCurrDepthTex;
+layout(set = 0, binding = 2) uniform sampler2D uMvecTex;
+layout(set = 0, binding = 3) uniform sampler2D uPrevRawHdrTex;
+layout(set = 0, binding = 4) uniform sampler2D uPrevDepthTex;
+
+layout(set = 0, binding = 5) writeonly uniform image2D uOutStatsImg;
+
+layout(push_constant) uniform PushConstants {
+    uint gridW;
+    uint gridH;
+    uint imgW;
+    uint imgH;
+    uint reverseZ;
+    float nearPlane;
+    float farPlane;
+    uint pad0;
+} pc;
+
+vec3 sanitizeHdr(vec3 c) {
+    bvec3 bad = bvec3(isnan(c.x) || isinf(c.x),
+                      isnan(c.y) || isinf(c.y),
+                      isnan(c.z) || isinf(c.z));
+    return clamp(mix(c, vec3(0.0), bad), vec3(0.0), vec3(65504.0));
+}
+
+bool isSkyDepth(float rawDepth) {
+    return (pc.reverseZ != 0u) ? (rawDepth <= 1e-6) : (rawDepth >= 1.0 - 1e-6);
+}
+
+float linearizeDepth(float rawDepth) {
+    float n = max(pc.nearPlane, 0.01);
+    float f = max(pc.farPlane, n + 1.0);
+    float z = clamp(rawDepth, 0.0, 1.0);
+    if (pc.reverseZ != 0u) {
+        return (n * f) / max(1e-6, z * (f - n) + n);
+    }
+    return (n * f) / max(1e-6, f - z * (f - n));
+}
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    uvec2 tile = gl_GlobalInvocationID.xy;
+    if (tile.x >= pc.gridW || tile.y >= pc.gridH) return;
+
+    vec3 currSum = vec3(0.0);
+    vec3 prevSum = vec3(0.0);
+    float validTaps = 0.0;
+
+    vec2 tileMin = vec2(tile) / vec2(float(pc.gridW), float(pc.gridH));
+    vec2 tileStep = 1.0 / vec2(float(pc.gridW * 12u), float(pc.gridH * 12u));
+    ivec2 maxPx = ivec2(max(int(pc.imgW) - 1, 0), max(int(pc.imgH) - 1, 0));
+    vec2 imgSizeF = vec2(float(max(pc.imgW, 1u)), float(max(pc.imgH, 1u)));
+
+    for (uint ty = 0u; ty < 12u; ++ty) {
+        for (uint tx = 0u; tx < 12u; ++tx) {
+            vec2 uv = tileMin + (vec2(float(tx), float(ty)) + 0.5) * tileStep;
+            ivec2 currPx = clamp(ivec2(floor(uv * imgSizeF)), ivec2(0), maxPx);
+            float dCurrRaw = texelFetch(uCurrDepthTex, currPx, 0).r;
+            if (isSkyDepth(dCurrRaw)) continue;
+
+            vec2 mv = texelFetch(uMvecTex, currPx, 0).rg;
+            if (any(isnan(mv)) || any(isinf(mv))) continue;
+            vec2 currCenterUv = (vec2(currPx) + 0.5) / imgSizeF;
+            vec2 prevUv = currCenterUv + mv;
+            if (prevUv.x < 0.01 || prevUv.x > 0.99 || prevUv.y < 0.01 || prevUv.y > 0.99) continue;
+            ivec2 prevPx = clamp(ivec2(floor(prevUv * imgSizeF)), ivec2(0), maxPx);
+
+            float dPrevRaw = texelFetch(uPrevDepthTex, prevPx, 0).r;
+            if (isSkyDepth(dPrevRaw)) continue;
+
+            float zCurr = linearizeDepth(dCurrRaw);
+            float zPrev = linearizeDepth(dPrevRaw);
+            float relDepth = abs(zPrev - zCurr) / max(min(zCurr, zPrev), 0.15);
+            if (relDepth > 0.06) continue;
+
+            vec3 cRaw = sanitizeHdr(texelFetch(uCurrRawHdrTex, currPx, 0).rgb);
+            vec3 pRaw = sanitizeHdr(texelFetch(uPrevRawHdrTex, prevPx, 0).rgb);
+
+            // Identical soft Reinhard compression on both 1-SPP raw frames eliminates
+            // single-pixel fireflies with ZERO Jensen bias on steady scenes.
+            currSum += cRaw / (vec3(1.0) + cRaw);
+            prevSum += pRaw / (vec3(1.0) + pRaw);
+            validTaps += 1.0;
+        }
+    }
+
+    if (validTaps < 36.0) {
+        imageStore(uOutStatsImg, ivec2(tile), vec4(0.0, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    vec3 currMean = currSum / validTaps;
+    vec3 prevMean = prevSum / validTaps;
+    float currLuma = luminance(currMean);
+    float prevLuma = luminance(prevMean);
+    float signedDelta = currLuma - prevLuma;
+    float denom = max(max(currLuma, prevLuma), 0.020);
+    float signedRel = clamp(signedDelta / denom, -2.0, 2.0);
+    float absDelta = abs(signedDelta);
+
+    imageStore(uOutStatsImg, ivec2(tile), vec4(signedRel, absDelta, currLuma, 1.0));
+}

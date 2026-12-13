@@ -22,17 +22,20 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Hooks Minecraft 26.2's {@link GameRenderer} at priority 900 (running before Sodium's
- * priority 1000 mixin) to:
+ * Hooks Minecraft 26.2's {@link GameRenderer} at priority 1100 (higher than Sodium's
+ * priority 1000 mixin so MixinExtras {@link WrapOperation} places LinRTX on the OUTER
+ * wrapper layer and executes {@code linrtx$onWorldProjection} BEFORE Sodium's
+ * {@code sodium$setProjection} caches the projection matrix) to:
  * <ol>
  *   <li>Swap {@code mainRenderTarget} to a scaled target prior to {@code renderLevel}.</li>
- *   <li>Capture unjittered projection matrices and apply Halton subpixel jitter before
- *       Sodium, Iris, and Distant Horizons read the level projection matrix.</li>
+ *   <li>Capture unjittered projection matrices and apply Halton subpixel jitter BEFORE
+ *       Sodium, Iris ({@code CapturedRenderingState.gbufferProjection}), and vanilla UBOs
+ *       read the level projection matrix.</li>
  *   <li>Run Stage-1 motion-vector extraction + DLSS 4.5 upscaling cleanly before
  *       {@code FogRenderer.endFrame()} and GUI rendering.</li>
  * </ol>
  */
-@Mixin(value = GameRenderer.class, priority = 900)
+@Mixin(value = GameRenderer.class, priority = 1100)
 public abstract class GameRendererMixin {
     @Mutable
     @Shadow

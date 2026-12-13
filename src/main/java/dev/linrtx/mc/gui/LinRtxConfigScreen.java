@@ -191,6 +191,7 @@ public final class LinRtxConfigScreen extends Screen {
         cfg.f1AccumFadeSamples = 48;
         cfg.autoStopAccum = true;
         cfg.autoStopFrames = 48;
+        cfg.flashbackSubFrames = 6;
         cfg.neuralMode = NeuralEngineMode.OFF;
         cfg.neuralStyle = NeuralStyle.DEFAULT;
         cfg.neuralPreset = NeuralPreset.AUTO;
@@ -477,13 +478,13 @@ public final class LinRtxConfigScreen extends Screen {
             "Number of multi-scale edge-preserving spatial filtering passes."
         ));
 
-        // Card 3: Static Auto-Stop & F1 Accumulation
+        // Card 3: Static Auto-Stop, F1 & Flashback Export
         y = cardBottom(y, 3) + secGap;
         LinRtxNative.StatusSnapshot st = LinRtxPipeline.get().statusSnapshot();
         String autoHint = st.staticAccumFrozen()
             ? ("LOCKED (" + st.staticStableFrames() + "f)")
             : (cfg.autoStopAccum ? "Armed" : "Off");
-        int a1 = addCard(y, 2, "STATIC AUTO-STOP & F1 ACCUMULATION", autoHint);
+        int a1 = addCard(y, 2, "AUTO-STOP, F1 & FLASHBACK EXPORT", autoHint);
 
         addRenderableWidget(new RtxToggleButton(
             innerX, a1, halfW, rowH, "Static Auto-Stop", cfg.autoStopAccum,
@@ -505,14 +506,24 @@ public final class LinRtxConfigScreen extends Screen {
 
         int a2 = a1 + rowH + rowGap;
         addRenderableWidget(new RtxSlider(
-            innerX, a2, innerW, rowH, 0, 256, cfg.f1AccumFadeSamples, false,
-            "F1 Accum Blend Target",
+            innerX, a2, halfW, rowH, 0, 256, cfg.f1AccumFadeSamples, false,
+            "F1 Accum Blend",
             v -> {
                 int spp = (int) Math.round(v);
-                return (spp <= 1) ? "Always 100% Denoised" : (spp + " SPP -> Raw MC");
+                return (spp <= 1) ? "100% Denoised" : (spp + " SPP -> Raw");
             },
             v -> { cfg.f1AccumFadeSamples = (int) Math.round(v); cfg.save(); },
             "During F1 still-screenshot mode (ignored during Flashback video export), gradually blends denoised output into raw accumulated path-traced samples."
+        ));
+        addRenderableWidget(new RtxSlider(
+            rightX, a2, halfW, rowH, 0, 16, cfg.flashbackSubFrames, false,
+            "Flashback Sub-Frames",
+            v -> {
+                int n = (int) Math.round(v);
+                return (n <= 0) ? "Off (1x)" : ("+" + n + " (" + (n + 1) + "x SPP)");
+            },
+            v -> { cfg.flashbackSubFrames = (int) Math.round(v); cfg.save(); },
+            "Extra convergence sub-frames rendered per Flashback exported video frame so DLSS-RR / DLSS-SR settle glossy reflections & dynamic lighting without 24fps lag or blotching."
         ));
     }
 

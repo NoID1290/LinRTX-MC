@@ -41,6 +41,7 @@ public final class LinRtxConfig {
     public int f1AccumFadeSamples = 48;
     public boolean autoStopAccum = true;
     public int autoStopFrames = 48;
+    public int flashbackSubFrames = 6;
 
     // RTX HDR / TrueHDR
     public HdrEngineMode hdrEngine = HdrEngineMode.AUTO;
@@ -159,6 +160,7 @@ public final class LinRtxConfig {
         denoiseAtrousPasses = Math.max(1, Math.min(5, denoiseAtrousPasses));
         f1AccumFadeSamples = Math.max(0, Math.min(256, f1AccumFadeSamples));
         autoStopFrames = Math.max(8, Math.min(240, autoStopFrames));
+        flashbackSubFrames = Math.max(0, Math.min(16, flashbackSubFrames));
         hdrContrast = Math.max(0, Math.min(200, hdrContrast));
         hdrSaturation = Math.max(0, Math.min(200, hdrSaturation));
         hdrMiddleGray = Math.max(10, Math.min(100, hdrMiddleGray));

@@ -78,9 +78,11 @@ void main() {
         }
         float meanLuma = sumDenLuma * (1.0 / 9.0);
         float avgRes = sumRes * (1.0 / 9.0);
-        // Catch isolated firefly spikes via 0.45 * centerRes while keeping neighborhood smooth
+        // Catch isolated firefly spikes via 0.45 * centerRes while keeping neighborhood smooth.
+        // Use a linear-HDR luminance floor (0.0015) so dark interior shadows/glossy surfaces
+        // do not falsely drop below noiseThreshold and re-inject raw 1-SPP noise.
         float effRes = max(avgRes, centerRes * 0.45);
-        float relNoise = effRes / max(meanLuma, 0.035);
+        float relNoise = effRes / max(meanLuma, 0.0015);
         float tLow = pc.noiseThreshold * 0.45;
         float tHigh = pc.noiseThreshold * 1.35;
         wNoise = smoothstep(tLow, max(tHigh, tLow + 1e-4), relNoise);

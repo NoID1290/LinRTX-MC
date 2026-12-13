@@ -1,7 +1,9 @@
 package dev.linrtx.mc.mixin;
 
 import com.mojang.blaze3d.opengl.GlSurface;
+import com.mojang.blaze3d.systems.CommandEncoderBackend;
 import com.mojang.blaze3d.systems.GpuSurface;
+import com.mojang.blaze3d.textures.GpuTextureView;
 import dev.linrtx.mc.render.LinRtxPipeline;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -29,6 +31,14 @@ public abstract class GlSurfaceMixin {
     @Inject(method = "configure(Lcom/mojang/blaze3d/systems/GpuSurface$Configuration;)V", at = @At("TAIL"))
     private void linrtx$onConfigure(GpuSurface.Configuration config, CallbackInfo ci) {
         LinRtxPipeline.get().onWindowResize(this.swapchainWidth, this.swapchainHeight);
+    }
+
+    @Inject(
+        method = "blitFromTexture(Lcom/mojang/blaze3d/systems/CommandEncoderBackend;Lcom/mojang/blaze3d/textures/GpuTextureView;)V",
+        at = @At("HEAD")
+    )
+    private void linrtx$onBlitFromTexture(CommandEncoderBackend commandEncoder, GpuTextureView textureView, CallbackInfo ci) {
+        LinRtxPipeline.get().recordPresentedTexture(textureView);
     }
 
     @Inject(method = "present()V", at = @At("HEAD"), cancellable = true)

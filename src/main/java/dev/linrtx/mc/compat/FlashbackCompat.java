@@ -20,6 +20,7 @@ public final class FlashbackCompat {
     private static Method mIsExporting;
     private static Method mIsInReplay;
     private static Field fExportJob;
+    private static Field fExtraDummyFrames;
     private static Method mGetSettings;
     private static Method mFramerate;
 
@@ -89,6 +90,29 @@ public final class FlashbackCompat {
         return 16.666f;
     }
 
+    /**
+     * Returns the active per-frame dummy/convergence sub-frame count configured on Flashback's
+     * running {@code ExportJob}, or {@code 0} when unavailable.
+     */
+    public static int getActiveDummyFrames() {
+        if (!LOADED) {
+            return 0;
+        }
+        ensureResolved();
+        if (fExportJob == null || fExtraDummyFrames == null) {
+            return 0;
+        }
+        try {
+            Object job = fExportJob.get(null);
+            if (job == null) {
+                return 0;
+            }
+            return Math.max(0, fExtraDummyFrames.getInt(job));
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     private static void ensureResolved() {
         if (initialized) {
             return;
@@ -104,6 +128,12 @@ public final class FlashbackCompat {
                 fExportJob = fb.getField("EXPORT_JOB");
                 Class<?> ej = Class.forName("com.moulberry.flashback.exporting.ExportJob");
                 mGetSettings = ej.getMethod("getSettings");
+                try {
+                    fExtraDummyFrames = ej.getDeclaredField("extraDummyFrames");
+                    fExtraDummyFrames.setAccessible(true);
+                } catch (Throwable ignored) {
+                    fExtraDummyFrames = null;
+                }
                 Class<?> es = Class.forName("com.moulberry.flashback.exporting.ExportSettings");
                 mFramerate = es.getMethod("framerate");
             } catch (Throwable ignored) {
