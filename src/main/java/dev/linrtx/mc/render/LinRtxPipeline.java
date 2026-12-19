@@ -220,10 +220,10 @@ public final class LinRtxPipeline {
             nativeReady = (rc == 0);
             statusSnapshot = LinRtxNative.getStatus();
             cachedMode = null; // Force NGX optimal scale query on next frame
-            LOGGER.info("LinRTX native init rc={}, GPU='{}' ({}), DLSS={}, DLSS-RR={}, DLSS-G={}, TrueHDR={}, DLSS5-NR(NGX)={}",
+            LOGGER.info("LinRTX native init rc={}, GPU='{}' ({}), DLSS={}, DLSS-RR={}, OptiX={} ({}), DLSS-G={}, TrueHDR={}, DLSS5-NR(NGX)={}",
                 rc, statusSnapshot.gpuName(), statusSnapshot.gpuArchName(), statusSnapshot.dlssSupported(),
-                statusSnapshot.dlssdSupported(), statusSnapshot.dlssgSupported(), statusSnapshot.trueHdrNgxLoaded(),
-                statusSnapshot.dlssnrNgxLoaded());
+                statusSnapshot.dlssdSupported(), statusSnapshot.optixSupported(), statusSnapshot.optixVersion(),
+                statusSnapshot.dlssgSupported(), statusSnapshot.trueHdrNgxLoaded(), statusSnapshot.dlssnrNgxLoaded());
         } catch (Throwable t) {
             LOGGER.error("LinRTX native initialization failed", t);
             nativeReady = false;
@@ -349,6 +349,7 @@ public final class LinRtxPipeline {
         activeRenderH = cachedRenderH;
 
         preTonemapRrUsedThisFrame = false;
+        preTonemapOptixUsedThisFrame = false;
         Minecraft mcInst = Minecraft.getInstance();
         // Never treat offline Flashback video renders (which hide HUD) as F1 still-screenshot mode!
         boolean curF1HideGui = !activeFlashbackExport
@@ -454,6 +455,9 @@ public final class LinRtxPipeline {
         if (cfg.dlssMode != DlssMode.OFF) {
             return true;
         }
+        if (cfg.denoiseMode.isOptix() && cfg.rrMode != RayReconstructionMode.ON) {
+            return false;
+        }
         if (!nativeReady || !statusSnapshot.dlssdSupported()
                 || !cfg.preTonemapIrisDenoise || !IrisCompat.isPackInUse()) {
             return false;
@@ -529,15 +533,20 @@ public final class LinRtxPipeline {
             irisGuidesCapturedThisFrame = true;
         }
 
-        // Pre-tonemap linear HDR DLSS-RR / SVGF on path-traced colortex5 before Bloom & AgX
-        boolean wantPreRr = nativeReady
+        // Pre-tonemap linear HDR OptiX AI / DLSS-RR / SVGF on path-traced colortex5 before Bloom & AgX
+        boolean wantPreOptix = nativeReady
+            && statusSnapshot.optixSupported()
+            && cfg.denoiseMode.isOptix()
+            && cfg.rrMode != RayReconstructionMode.ON;
+        boolean wantPreRr = !wantPreOptix
+            && nativeReady
             && statusSnapshot.dlssdSupported()
             && (cfg.rrMode == RayReconstructionMode.ON
                 || (cfg.rrMode == RayReconstructionMode.AUTO
                     && (cfg.dlssMode != DlssMode.OFF || cfg.denoiseMode != DenoiseMode.OFF)));
         if (nativeReady
                 && cfg.preTonemapIrisDenoise
-                && (wantPreRr || cfg.denoiseMode != DenoiseMode.OFF)
+                && (wantPreOptix || wantPreRr || cfg.denoiseMode != DenoiseMode.OFF)
                 && isSupportedPreTonemapFmt(c5.internalGlFormat())) {
             int irisDepthGl = IrisCompat.resolveRenderTargetsDepthGlId(renderTargets);
             if (irisDepthGl > 0) {
@@ -551,7 +560,7 @@ public final class LinRtxPipeline {
                 boolean hasDh = ensureDhSnapshotThisFrame(cfg);
                 float jx = activeProjectionJitter ? jitter.currentX() : 0.0f;
                 float jy = activeProjectionJitter ? jitter.currentY() : 0.0f;
-                boolean useTopLeftVk = wantPreRr && cw == activeRenderW && ch == activeRenderH;
+                boolean useTopLeftVk = (wantPreRr || wantPreOptix) && cw == activeRenderW && ch == activeRenderH;
 
                 int albTexId = 0;
                 int albFmt = 0;
@@ -632,12 +641,14 @@ public final class LinRtxPipeline {
                     preTonemapDenoisedThisFrame = true;
                     statusSnapshot = LinRtxNative.getStatus();
                     preTonemapRrUsedThisFrame = statusSnapshot.dlssdActive();
+                    preTonemapOptixUsedThisFrame = statusSnapshot.optixActive();
                 }
             }
         }
     }
 
     private boolean preTonemapRrUsedThisFrame = false;
+    private boolean preTonemapOptixUsedThisFrame = false;
     private boolean preTonemapRrActivePrevFrame = false;
     private boolean activeProjectionJitter = false;
     private boolean wasF1HideGuiIris = false;
@@ -723,6 +734,8 @@ public final class LinRtxPipeline {
             activeFlashbackExport ? LinRtxNative.LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT : 0);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 528, matTexId);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 532, matFmt);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 536, cfg.optixBlendFactor);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 540, cfg.optixFlowTrust ? 1 : 0);
         return dseg;
     }
 
@@ -1124,6 +1137,7 @@ public final class LinRtxPipeline {
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 524, supplyExplicitGuides ? targets.guideRoughFmt() : 0);
         int frameFlags = 0;
         if (preTonemapRrUsedThisFrame) frameFlags |= LinRtxNative.LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE;
+        if (preTonemapOptixUsedThisFrame) frameFlags |= LinRtxNative.LINRTX_FRAME_FLAG_PRETONEMAP_OPTIX_ACTIVE;
         if (cameraTracker.isCameraStatic()) frameFlags |= LinRtxNative.LINRTX_FRAME_FLAG_CAMERA_STATIC;
         if (activeFlashbackExport) frameFlags |= LinRtxNative.LINRTX_FRAME_FLAG_FLASHBACK_EXPORT;
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 528, frameFlags);
@@ -1146,6 +1160,8 @@ public final class LinRtxPipeline {
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 652, cfg.autoStopAccum ? 1 : 0);
         seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 656, cfg.autoStopFrames);
         seg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 660, 0.03f);
+        seg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 664, cfg.optixBlendFactor);
+        seg.set(java.lang.foreign.ValueLayout.JAVA_INT, 668, cfg.optixFlowTrust ? 1 : 0);
         return seg;
     }
 

@@ -144,7 +144,7 @@ public final class LinRtxConfigScreen extends Screen {
                 LinRtxPipeline.get().requestHistoryReset();
                 LinRtxHudOverlay.showToast("LinRTX Temporal History Reset");
             },
-            "Clears DLSS, DLSS-RR, SVGF, and Auto-Stop static caches immediately."
+            "Clears DLSS, DLSS-RR, OptiX, SVGF, and Auto-Stop static caches immediately."
         ));
         addRenderableWidget(new RtxActionButton(
             panelX + 14 + histW, footY, resetW, btnH, "Reset Defaults", false,
@@ -192,6 +192,8 @@ public final class LinRtxConfigScreen extends Screen {
         cfg.autoStopAccum = true;
         cfg.autoStopFrames = 48;
         cfg.flashbackSubFrames = 6;
+        cfg.optixBlendFactor = 0.0f;
+        cfg.optixFlowTrust = true;
         cfg.neuralMode = NeuralEngineMode.OFF;
         cfg.neuralStyle = NeuralStyle.DEFAULT;
         cfg.neuralPreset = NeuralPreset.AUTO;
@@ -222,7 +224,9 @@ public final class LinRtxConfigScreen extends Screen {
 
     private void buildProfilesTab(LinRtxConfig cfg, int yStart) {
         List<LinRtxPresetProfile.Bundle> profiles = LinRtxPresetProfile.PROFILES;
-        int itemH = Math.min(34, Math.max(24, (contentH - 6 * (profiles.size() - 1) - 18) / profiles.size()));
+        int n = profiles.size();
+        int itemH = Math.min(34, Math.max(20, (contentH - 4 * (n - 1) - 4) / n));
+        int gap = (itemH >= 28) ? 4 : 2;
         int y = yStart;
         for (LinRtxPresetProfile.Bundle bundle : profiles) {
             boolean matches = cfg.dlssMode == bundle.dlssMode()
@@ -240,7 +244,7 @@ public final class LinRtxConfigScreen extends Screen {
                     this.rebuildWidgets();
                 }
             ));
-            y += itemH + 4;
+            y += itemH + gap;
         }
     }
 
@@ -344,16 +348,20 @@ public final class LinRtxConfigScreen extends Screen {
 
         // Card 1: Denoiser & Ray Reconstruction
         int y = yStart;
-        int r1 = addCard(y, 3, "DENOISER & DLSS RAY RECONSTRUCTION", cfg.rrPreset.name());
+        LinRtxNative.StatusSnapshot curSt = LinRtxPipeline.get().statusSnapshot();
+        String card1Hint = cfg.denoiseMode.isOptix()
+            ? (curSt.optixSupported() ? "OptiX AI Ready" : "OptiX N/A")
+            : cfg.rrPreset.name();
+        int r1 = addCard(y, 3, "DENOISER & DLSS RAY RECONSTRUCTION", card1Hint);
         addRenderableWidget(new RtxCycleButton(
-            innerX, r1, halfW, rowH, "SVGF Denoiser", shortDenoiseMode(cfg.denoiseMode),
+            innerX, r1, halfW, rowH, "Denoiser", shortDenoiseMode(cfg.denoiseMode),
             () -> {
                 cfg.denoiseMode = nextEnum(cfg.denoiseMode);
                 cfg.save();
                 LinRtxPipeline.get().requestHistoryReset();
                 this.rebuildWidgets();
             },
-            "Vulkan compute SVGF + À-Trous fallback denoiser (" + cfg.denoiseMode.displayName + ")."
+            "Selects AI/compute denoiser (" + cfg.denoiseMode.displayName + ")."
         ));
         addRenderableWidget(new RtxCycleButton(
             rightX, r1, halfW, rowH, "DLSS-RR", cfg.rrMode.name(),
@@ -454,29 +462,74 @@ public final class LinRtxConfigScreen extends Screen {
         ));
 
         int f2 = f1 + rowH + rowGap;
-        addRenderableWidget(new RtxSlider(
-            innerX, f2, halfW, rowH, 0.0, 0.96, cfg.denoiseTemporalBlend, false,
-            "Temporal Blend",
-            v -> String.format(Locale.ROOT, "%d%%", Math.round(v * 100.0)),
-            v -> { cfg.denoiseTemporalBlend = v.floatValue(); cfg.save(); },
-            "Maximum SVGF temporal history accumulation weight."
-        ));
-        addRenderableWidget(new RtxSlider(
-            rightX, f2, halfW, rowH, 0.25, 2.50, cfg.denoiseStrength, false,
-            "Spatial Strength",
-            v -> String.format(Locale.ROOT, "%.2f", v),
-            v -> { cfg.denoiseStrength = v.floatValue(); cfg.save(); },
-            "Edge-stopping variance tolerance for SVGF À-Trous wavelet passes."
-        ));
-
         int f3 = f2 + rowH + rowGap;
-        addRenderableWidget(new RtxSlider(
-            innerX, f3, innerW, rowH, 1, 5, cfg.denoiseAtrousPasses, false,
-            "À-Trous Wavelet Passes",
-            v -> Math.round(v) + " passes",
-            v -> { cfg.denoiseAtrousPasses = (int) Math.round(v); cfg.save(); },
-            "Number of multi-scale edge-preserving spatial filtering passes."
-        ));
+        if (cfg.denoiseMode.isOptix()) {
+            addRenderableWidget(new RtxSlider(
+                innerX, f2, halfW, rowH, 0.0, 1.0, cfg.optixBlendFactor, false,
+                "OptiX Blend",
+                v -> (v <= 0.005) ? "0% (Full AI)" : String.format(Locale.ROOT, "%d%% Raw", Math.round(v * 100.0)),
+                v -> { cfg.optixBlendFactor = v.floatValue(); cfg.save(); },
+                "Blends denoised AI output (0%) with raw noisy input (100%)."
+            ));
+            addRenderableWidget(new RtxToggleButton(
+                rightX, f2, halfW, rowH, "Flow Disocclusion", cfg.optixFlowTrust,
+                () -> {
+                    cfg.optixFlowTrust = !cfg.optixFlowTrust;
+                    cfg.save();
+                    LinRtxPipeline.get().requestHistoryReset();
+                    this.rebuildWidgets();
+                },
+                "Computes per-pixel depth/normal disocclusion confidence (flowTrustworthiness) for OptiX Temporal AI."
+            ));
+
+            int chipGap = 6;
+            int optixChipW = (innerW - chipGap) / 2;
+            addRenderableWidget(new RtxChipButton(
+                innerX, f3, optixChipW, rowH,
+                "OptiX Temporal AI", cfg.denoiseMode == DenoiseMode.OPTIX_TEMPORAL,
+                () -> {
+                    cfg.denoiseMode = DenoiseMode.OPTIX_TEMPORAL;
+                    cfg.save();
+                    LinRtxPipeline.get().requestHistoryReset();
+                    this.rebuildWidgets();
+                },
+                "NVIDIA OptiX Temporal AOV AI denoiser with motion flow & internal temporal layers."
+            ));
+            addRenderableWidget(new RtxChipButton(
+                innerX + optixChipW + chipGap, f3, optixChipW, rowH,
+                "OptiX Spatial 1-Frame", cfg.denoiseMode == DenoiseMode.OPTIX_HDR,
+                () -> {
+                    cfg.denoiseMode = DenoiseMode.OPTIX_HDR;
+                    cfg.save();
+                    LinRtxPipeline.get().requestHistoryReset();
+                    this.rebuildWidgets();
+                },
+                "NVIDIA OptiX single-frame AI HDR denoiser (zero temporal ghosting)."
+            ));
+        } else {
+            addRenderableWidget(new RtxSlider(
+                innerX, f2, halfW, rowH, 0.0, 0.96, cfg.denoiseTemporalBlend, false,
+                "Temporal Blend",
+                v -> String.format(Locale.ROOT, "%d%%", Math.round(v * 100.0)),
+                v -> { cfg.denoiseTemporalBlend = v.floatValue(); cfg.save(); },
+                "Maximum SVGF temporal history accumulation weight."
+            ));
+            addRenderableWidget(new RtxSlider(
+                rightX, f2, halfW, rowH, 0.25, 2.50, cfg.denoiseStrength, false,
+                "Spatial Strength",
+                v -> String.format(Locale.ROOT, "%.2f", v),
+                v -> { cfg.denoiseStrength = v.floatValue(); cfg.save(); },
+                "Edge-stopping variance tolerance for SVGF À-Trous wavelet passes."
+            ));
+
+            addRenderableWidget(new RtxSlider(
+                innerX, f3, innerW, rowH, 1, 5, cfg.denoiseAtrousPasses, false,
+                "À-Trous Wavelet Passes",
+                v -> Math.round(v) + " passes",
+                v -> { cfg.denoiseAtrousPasses = (int) Math.round(v); cfg.save(); },
+                "Number of multi-scale edge-preserving spatial filtering passes."
+            ));
+        }
 
         // Card 3: Static Auto-Stop, F1 & Flashback Export
         y = cardBottom(y, 3) + secGap;
@@ -927,10 +980,11 @@ public final class LinRtxConfigScreen extends Screen {
             line2Color = COL_ACCENT_AMBER;
         } else {
             line2 = String.format(Locale.ROOT,
-                "NGX=%s  DLSS=%s  RR=%s  FG=%dx  HDR=%s  •  Iris=%s  DH=%s  Flashback=%s",
+                "NGX=%s  DLSS=%s  RR=%s  OptiX=%s  FG=%dx  HDR=%s  •  Iris=%s  DH=%s  Flashback=%s",
                 st.ngxReady() ? "OK" : "Off",
                 st.dlssSupported() ? "OK" : "N/A",
                 st.dlssdSupported() ? "OK" : "N/A",
+                st.optixSupported() ? "OK" : "N/A",
                 st.maxFgMultiplier(),
                 st.trueHdrStatus(),
                 IrisCompat.isLoaded() ? (IrisCompat.isPackInUse() ? "Active" : "Yes") : "No",
@@ -981,6 +1035,8 @@ public final class LinRtxConfigScreen extends Screen {
             case OFF -> "Off";
             case SVGF_ATROUS -> "SVGF HQ";
             case SVGF_FAST -> "SVGF Fast";
+            case OPTIX_TEMPORAL -> "OptiX AI Temp";
+            case OPTIX_HDR -> "OptiX AI 1-Fr";
         };
     }
 

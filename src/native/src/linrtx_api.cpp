@@ -9,6 +9,7 @@
 #include "dlss_sr.hpp"
 #include "native_log.hpp"
 #include "ngx_worker.hpp"
+#include "optix_denoiser.hpp"
 #include "rtx_hdr.hpp"
 #include "svgf_denoiser.hpp"
 #include "vk_ngx_context.hpp"
@@ -74,6 +75,10 @@ void mapGlFormatToVk(GLenum glFmt, VkFormat fallbackVk, GLenum fallbackGl, VkFor
     }
 }
 
+inline bool isOptixDenoiseMode(int32_t m) {
+    return m == LINRTX_DENOISE_OPTIX_TEMPORAL || m == LINRTX_DENOISE_OPTIX_HDR;
+}
+
 struct EngineState {
     std::mutex mu;
     bool initialized = false;
@@ -85,6 +90,7 @@ struct EngineState {
 
     VkNgxContext ctx;
     SvgfDenoiser svgf;
+    OptixDenoiser optix;
     PreTonemapHelper preTonemap;
     StaticAutoStop staticAutoStop;
     LightChangeDetector lightChangeDetector;
@@ -233,6 +239,7 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
             s.lightChangeDetector.destroy(s.ctx);
             s.staticAutoStop.destroy(s.ctx);
             s.preTonemap.destroy(s.ctx);
+            s.optix.destroy(s.ctx);
             s.svgf.destroy(s.ctx);
             s.dlssNr.destroy(s.ctx);
             s.rtxHdr.destroy(s.ctx);
@@ -280,6 +287,7 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
 
     s.rtxHdr.init(s.ctx, s.initHdrDirs.c_str());
     s.dlssNr.init(s.ctx, s.initNeuralDirs.c_str());
+    s.optix.init(s.ctx);
 
     s.initialized = true;
     s.status.vkReady = s.ctx.vkReady ? 1 : 0;
@@ -292,6 +300,7 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
     s.status.dlssnrNgxLoaded = s.dlssNr.ngxLibraryPresent() ? 1 : 0;
     s.status.dlssnrNgxSupported = s.ctx.dlssnrSupported ? 1 : 0;
     s.status.dlssnrUnlocked = (s.ctx.pciVendorId == 0x10DE) ? 1 : 0;
+    s.status.optixSupported = s.optix.isSupported() ? 1 : 0;
     std::snprintf(s.status.gpuName, sizeof(s.status.gpuName), "%s", s.ctx.gpuName.c_str());
     std::snprintf(s.status.gpuArchName, sizeof(s.status.gpuArchName), "%s", s.ctx.gpuArchName.c_str());
     std::snprintf(s.status.driverVersion, sizeof(s.status.driverVersion), "%s", s.ctx.driverVersion.c_str());
@@ -300,16 +309,18 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
     std::snprintf(s.status.dlssgVersion, sizeof(s.status.dlssgVersion), "%s", s.dlssFg.versionString().c_str());
     std::snprintf(s.status.dlssnrVersion, sizeof(s.status.dlssnrVersion), "%s", s.dlssNr.versionString().c_str());
     std::snprintf(s.status.dlssnrStatus, sizeof(s.status.dlssnrStatus), "%s", s.dlssNr.statusString().c_str());
+    std::snprintf(s.status.optixVersion, sizeof(s.status.optixVersion), "%s", s.optix.versionString().c_str());
     std::snprintf(s.status.trueHdrStatus, sizeof(s.status.trueHdrStatus), "%s", s.rtxHdr.statusString().c_str());
-    std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus), "Ready (Vulkan SVGF)");
+    std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus), "%s",
+                  s.optix.isSupported() ? "Ready (OptiX AI + SVGF)" : "Ready (Vulkan SVGF)");
     std::snprintf(s.status.swapchainStatus, sizeof(s.status.swapchainStatus), "%s", s.presenter.statusString().c_str());
 
     if (!s.ctx.lastError.empty()) {
         s.setStatusError(s.ctx.lastErrorCode, s.ctx.lastError);
     }
-    logNative("linrtx_init: complete vkReady=%d ngxReady=%d dlss=%d dlssd=%d dlssg=%d maxFg=%d err='%s'",
+    logNative("linrtx_init: complete vkReady=%d ngxReady=%d dlss=%d dlssd=%d dlssg=%d optix=%d maxFg=%d err='%s'",
               s.status.vkReady, s.status.ngxReady, s.status.dlssSupported, s.status.dlssdSupported,
-              s.status.dlssgSupported, s.status.maxFgMultiplier, s.ctx.lastError.c_str());
+              s.status.dlssgSupported, s.status.optixSupported, s.status.maxFgMultiplier, s.ctx.lastError.c_str());
     return 0;
 }
 
@@ -361,8 +372,11 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
         return 0;
     }
 
-    const bool wantRr = wantUpscale && ((frame->rrMode == LINRTX_RR_ON) ||
-                                        (frame->rrMode == LINRTX_RR_AUTO && frame->useGbufferGuides != 0));
+    const bool wantOptix = isOptixDenoiseMode(frame->denoiseMode) && s.optix.isSupported() &&
+                           (frame->rrMode != LINRTX_RR_ON);
+    const bool wantRr = !wantOptix && wantUpscale &&
+                        ((frame->rrMode == LINRTX_RR_ON) ||
+                         (frame->rrMode == LINRTX_RR_AUTO && frame->useGbufferGuides != 0));
     const bool tryRr = wantRr && s.ctx.dlssdSupported;
     const bool trySr = wantUpscale && s.ctx.dlssSupported;
     if (wantUpscale && !tryRr && !trySr && !wantDenoise && !wantNeural) {
@@ -383,13 +397,14 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     s.ctx.waitGpuIdleFence();
 
     const bool preRrActive = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE) != 0u;
+    const bool preOptixActive = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_PRETONEMAP_OPTIX_ACTIVE) != 0u;
     const bool camStatic = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_CAMERA_STATIC) != 0u;
     const bool flashbackExport = (frame->flagsReserved0 & LINRTX_FRAME_FLAG_FLASHBACK_EXPORT) != 0u;
-    const bool consumePreLightReset = s.preTonemapLightResetPending && preRrActive;
+    const bool consumePreLightReset = s.preTonemapLightResetPending && (preRrActive || preOptixActive);
     s.preTonemapLightResetPending = false;
     const float autoSens = (frame->autoStopSensitivity > 0.004f) ? frame->autoStopSensitivity : 0.03f;
     // Never freeze offline Flashback exports with Static Auto-Stop
-    const bool stage1AutoStopEligible = !preRrActive && !flashbackExport && (wantUpscale || wantDenoise) && (frame->autoStopEnabled != 0u);
+    const bool stage1AutoStopEligible = !preRrActive && !preOptixActive && !flashbackExport && (wantUpscale || wantDenoise) && (frame->autoStopEnabled != 0u);
     StaticAutoStop::Decision stage1AutoDec = s.staticAutoStop.evaluateDecision(
         0u,
         stage1AutoStopEligible,
@@ -493,6 +508,7 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     int32_t usedRr = 0;
     int32_t usedSr = 0;
     int32_t usedDenoiser = 0;
+    int32_t usedOptix = 0;
     int32_t usedNeural = 0;
     bool neuralUsedNgx = false;
     SharedTexture* stage1OutTex = nullptr;
@@ -501,15 +517,66 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     bool vkSignaledGl = false;
 
     const int32_t vkRc = ngxWorker().run([&]() -> int32_t {
-        if (!s.ctx.beginCommands(glSignaled)) {
-            err = "beginCommands failed for Stage-1";
-            errCode = -4;
-            return -4;
+        if (frame->resetHistory != 0) {
+            s.optix.resetHistory(0u);
         }
 
         SharedTexture* srcForSr = &s.texColorIn;
         bool upscaledOk = false;
         SharedTexture* frozenStage1 = stage1AutoDec.useFrozenOutput ? s.staticAutoStop.frozenTexture(0u) : nullptr;
+
+        VkSemaphore optixReadySem = VK_NULL_HANDLE;
+        bool optixSucceeded = false;
+        bool optixConsumedWait = false;
+        if (!frozenStage1 && wantOptix && !tryRr) {
+            OptixDenoiser::Params op{};
+            op.width = frame->renderWidth;
+            op.height = frame->renderHeight;
+            op.resetHistory = (frame->resetHistory != 0);
+            op.temporal = (frame->denoiseMode == LINRTX_DENOISE_OPTIX_TEMPORAL);
+            op.useGuides = (frame->useGbufferGuides != 0);
+            op.useFlowTrust = (frame->optixFlowTrustEnabled != 0u);
+            op.flipColorY = false;
+            op.inputIsSrgb = (frame->colorIsHdrInput == 0);
+            op.depthIsTopLeft = true;
+            op.reverseZ = (frame->depthInverted != 0);
+            op.normalsAreWorld = (frame->gbufferNormalsAreWorld != 0);
+            op.normalsPacked01 = (frame->normalsFormatGl == kGlRgba8 || frame->normalsFormatGl == 0x8C43);
+            op.nearPlane = frame->cameraNear > 0.0f ? frame->cameraNear : 0.05f;
+            op.farPlane = frame->cameraFar > op.nearPlane ? frame->cameraFar : 256.0f;
+            op.blendFactor = frame->optixBlendFactor;
+            op.jitterX = frame->jitterOffsetX;
+            op.jitterY = frame->jitterOffsetY;
+            op.worldToView = frame->worldToView;
+            op.bankIndex = 0u;
+
+            std::string optErr;
+            VkSemaphore waitSem = glSignaled ? s.ctx.glToVkSem.vkSem : VK_NULL_HANDLE;
+            if (s.optix.runPrepassAndDenoise(
+                    s.ctx, op,
+                    s.texColorIn, s.texDepthIn, s.texMvecIn,
+                    hasExpAlbedo ? &s.texDiffuseAlbedoIn : nullptr,
+                    hasExpNorm ? &s.texNormalsIn : nullptr,
+                    nullptr,
+                    waitSem, optixReadySem, optixConsumedWait, optErr)) {
+                optixSucceeded = true;
+            } else {
+                static uint32_t optErrCount = 0;
+                if (optErrCount < 8) {
+                    ++optErrCount;
+                    logNative("linrtx_evaluate_dlss: OptiX fallback (%s)", optErr.c_str());
+                }
+            }
+        }
+
+        const bool beginOk = optixSucceeded
+                                 ? s.ctx.beginCommandsWithSemaphore(optixReadySem)
+                                 : s.ctx.beginCommands(glSignaled && !optixConsumedWait);
+        if (!beginOk) {
+            err = "beginCommands failed for Stage-1";
+            errCode = -4;
+            return -4;
+        }
 
         if (frozenStage1) {
             std::string detErr;
@@ -526,9 +593,22 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
             upscaledOk = true;
             if (tryRr) usedRr = 1;
             else if (trySr) usedSr = 1;
-            if (wantDenoise && !tryRr) usedDenoiser = 1;
+            if (wantDenoise && !tryRr) {
+                usedDenoiser = 1;
+                if (wantOptix) usedOptix = 1;
+            }
         } else {
-        if (wantDenoise && !tryRr) {
+        if (optixSucceeded) {
+            std::string uErr;
+            if (s.optix.recordUnpack(s.ctx, s.ctx.cmdBuf, 0u, s.texDenoiseOut, frame->colorIsHdrInput == 0, uErr)) {
+                srcForSr = &s.texDenoiseOut;
+                usedDenoiser = 1;
+                usedOptix = 1;
+            } else {
+                logNative("linrtx_evaluate_dlss: OptiX unpack failed (%s)", uErr.c_str());
+            }
+        }
+        if (wantDenoise && !tryRr && !usedOptix) {
             SvgfDenoiser::Params dp{};
             dp.width = frame->renderWidth;
             dp.height = frame->renderHeight;
@@ -757,7 +837,8 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     }
     s.status.dlssActive = (usedSr || usedRr || preRrActive) ? 1 : 0;
     s.status.dlssdActive = (usedRr || preRrActive) ? 1 : 0;
-    s.status.denoiserActive = (usedDenoiser || usedRr || preRrActive) ? 1 : s.status.denoiserActive;
+    s.status.optixActive = (usedOptix || preOptixActive) ? 1 : 0;
+    s.status.denoiserActive = (usedDenoiser || usedRr || preRrActive || preOptixActive) ? 1 : s.status.denoiserActive;
     s.status.activeDlssPreset = activePreset;
     if (usedRr) {
         s.status.activeRrPreset = activeRrPreset;
@@ -768,7 +849,7 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     s.status.dlssnrUnlocked = (frame->neuralUnlockAnyRtx != 0 && s.ctx.pciVendorId == 0x10DE) ? 1 : 0;
     s.status.activeNeuralPreset = activeNeuralPreset;
     s.status.flashbackExportActive = flashbackExport ? 1 : 0;
-    if (!preRrActive) {
+    if (!preRrActive && !preOptixActive) {
         s.status.staticAccumFrozen = s.staticAutoStop.isFrozen(0u) ? 1 : 0;
         s.status.staticStableFrames = s.staticAutoStop.stableFrames(0u);
         s.status.lastSceneDelta = s.staticAutoStop.lastSceneDelta(0u);
@@ -777,6 +858,11 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
     std::snprintf(s.status.dlssnrStatus, sizeof(s.status.dlssnrStatus), "%s", s.dlssNr.statusString().c_str());
     if (usedRr) {
         std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus), "DLSS Ray Reconstruction");
+    } else if (usedOptix) {
+        std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus), "%s",
+                      (frame->denoiseMode == LINRTX_DENOISE_OPTIX_TEMPORAL)
+                          ? "NVIDIA OptiX AI Temporal"
+                          : "NVIDIA OptiX AI Spatial");
     } else if (usedDenoiser) {
         std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus), "Vulkan SVGF + Atrous");
     }
@@ -801,11 +887,13 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     }
 
     const bool topLeftVk = (cfg->inputsTopLeftVk != 0u);
-    const bool wantRr = topLeftVk && s.ctx.dlssdSupported &&
+    const bool reqOptix = isOptixDenoiseMode(cfg->denoiseMode);
+    const bool wantOptix = reqOptix && s.optix.isSupported() && (cfg->rrMode != LINRTX_RR_ON);
+    const bool wantRr = !wantOptix && topLeftVk && s.ctx.dlssdSupported &&
                         (cfg->rrMode == LINRTX_RR_ON || cfg->rrMode == LINRTX_RR_AUTO);
-    const bool wantSvgf = (cfg->denoiseMode != LINRTX_DENOISE_OFF) ||
-                          (!wantRr && cfg->rrMode != LINRTX_RR_OFF);
-    if (!wantRr && !wantSvgf) {
+    const bool wantSvgf = !wantOptix && !wantRr &&
+                          ((cfg->denoiseMode != LINRTX_DENOISE_OFF) || (cfg->rrMode != LINRTX_RR_OFF));
+    if (!wantOptix && !wantRr && !wantSvgf) {
         return -12;
     }
 
@@ -827,7 +915,7 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     s.preTonemapLightResetPending = false;
 
     const bool preFlashback = (cfg->flags & LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT) != 0u;
-    const VkFormat preFrozenFmt = (topLeftVk && wantRr) ? VK_FORMAT_R16G16B16A16_SFLOAT : outVk;
+    const VkFormat preFrozenFmt = (topLeftVk && (wantRr || wantOptix)) ? VK_FORMAT_R16G16B16A16_SFLOAT : outVk;
     const StaticAutoStop::Decision preAutoDec = s.staticAutoStop.evaluateDecision(
         1u,
         !preFlashback && (cfg->autoStopEnabled != 0u),
@@ -898,11 +986,15 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     std::string err;
     bool vkSignaledGl = false;
     bool usedPreRr = false;
+    bool usedPreOptix = false;
     bool usedPreSvgf = false;
     bool lightJumpReset = false;
     int32_t activeRrPreset = cfg->rrPreset;
     static uint32_t preRrErrLogCount = 0;
+    static uint32_t preOptixErrLogCount = 0;
     static uint32_t lightResetLogCount = 0;
+
+    const bool useLightChange = topLeftVk && (wantRr || (wantOptix && cfg->denoiseMode == LINRTX_DENOISE_OPTIX_TEMPORAL));
 
     const int32_t rc = ngxWorker().run([&]() -> int32_t {
         SharedTexture* preHdrVk = nullptr;
@@ -914,7 +1006,8 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
 
         if (cfg->resetHistory != 0u) {
             s.lightChangeDetector.reset();
-        } else if (!frozenPre && topLeftVk && wantRr) {
+            s.optix.resetHistory(1u);
+        } else if (!frozenPre && useLightChange) {
             const bool haveLightHist =
                 s.lightChangeDetector.hasHistoryFor(cfg->width, cfg->height, VK_FORMAT_R16G16B16A16_SFLOAT);
             if (preFlashback && haveLightHist) {
@@ -962,7 +1055,62 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
             }
         }
 
-        if (!s.ctx.beginCommands(needWaitGlSem)) {
+        VkSemaphore optixReadySem = VK_NULL_HANDLE;
+        bool optixPreSucceeded = false;
+        SharedTexture* preOutVkForOptix = nullptr;
+        if (!frozenPre && wantOptix) {
+            if (s.preTonemap.ensurePreHdrOutVk(s.ctx, cfg->width, cfg->height, preOutVkForOptix, err)) {
+                OptixDenoiser::Params op{};
+                op.width = cfg->width;
+                op.height = cfg->height;
+                op.resetHistory = (cfg->resetHistory != 0u || lightJumpReset);
+                op.temporal = (cfg->denoiseMode == LINRTX_DENOISE_OPTIX_TEMPORAL);
+                op.useGuides = (hasAlb || hasNorm);
+                op.useFlowTrust = (cfg->optixFlowTrustEnabled != 0u);
+                op.flipColorY = (!preHdrPrepared && topLeftVk);
+                op.inputIsSrgb = false;
+                op.depthIsTopLeft = topLeftVk;
+                op.reverseZ = true;
+                op.normalsAreWorld = (cfg->normalsAreWorld != 0);
+                op.normalsPacked01 = (cfg->normalsFormatGl == kGlRgba8 || cfg->normalsFormatGl == 0x8C43);
+                op.nearPlane = cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f;
+                op.farPlane = cfg->cameraFar > op.nearPlane ? cfg->cameraFar : 256.0f;
+                op.blendFactor = cfg->optixBlendFactor;
+                op.jitterX = cfg->jitterOffsetX;
+                op.jitterY = cfg->jitterOffsetY;
+                op.worldToView = cfg->worldToView;
+                op.bankIndex = 1u;
+
+                bool optConsumedWait = false;
+                std::string optErr;
+                SharedTexture& optInTex = (preHdrPrepared && preHdrVk) ? *preHdrVk : s.texPreHdrIn;
+                VkSemaphore waitSem = needWaitGlSem ? s.ctx.glToVkSem.vkSem : VK_NULL_HANDLE;
+                if (s.optix.runPrepassAndDenoise(
+                        s.ctx, op,
+                        optInTex, s.texPreDepthIn, s.texPreMvecIn,
+                        hasAlb ? &s.texPreAlbedoIn : nullptr,
+                        hasNorm ? &s.texPreNormalsIn : nullptr,
+                        hasMat ? &s.texPreMaterialIn : nullptr,
+                        waitSem, optixReadySem, optConsumedWait, optErr)) {
+                    optixPreSucceeded = true;
+                    needWaitGlSem = false;
+                } else {
+                    if (optConsumedWait) {
+                        needWaitGlSem = false;
+                    }
+                    if (preOptixErrLogCount < 8) {
+                        ++preOptixErrLogCount;
+                        logNative("linrtx_evaluate_denoise: pre-tonemap OptiX fallback (%s)", optErr.c_str());
+                    }
+                    err = optErr;
+                }
+            }
+        }
+
+        const bool beginOk = optixPreSucceeded
+                                 ? s.ctx.beginCommandsWithSemaphore(optixReadySem)
+                                 : s.ctx.beginCommands(needWaitGlSem);
+        if (!beginOk) {
             err = "beginCommands failed for pre-tonemap denoise";
             return -4;
         }
@@ -979,19 +1127,54 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
                 topLeftVk,
                 detErr);
             denoisedSrc = frozenPre;
-            usedPreRr = wantRr;
-            usedPreSvgf = !wantRr;
+            usedPreOptix = wantOptix;
+            usedPreRr = !wantOptix && wantRr;
+            usedPreSvgf = !wantOptix && !wantRr;
             resolveFlipY = topLeftVk;
         } else {
-        if (topLeftVk && !preHdrPrepared) {
+        if (optixPreSucceeded && preOutVkForOptix) {
+            if (s.optix.recordUnpack(s.ctx, s.ctx.cmdBuf, 1u, *preOutVkForOptix, false, err)) {
+                usedPreOptix = true;
+                denoisedSrc = preOutVkForOptix;
+                resolveFlipY = topLeftVk;
+                if (lightJumpReset) {
+                    s.preTonemapLightResetPending = true;
+                }
+                if (useLightChange) {
+                    if (!preHdrPrepared) {
+                        if (s.preTonemap.prepareColorForRr(s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
+                                                           true /*flipY GL->VK*/, s.texPreHdrIn, preHdrVk, err)) {
+                            preHdrPrepared = true;
+                        }
+                    }
+                    if (preHdrPrepared && preHdrVk) {
+                        if (!preFlashback && cfg->resetHistory == 0u &&
+                            s.lightChangeDetector.hasHistoryFor(cfg->width, cfg->height, VK_FORMAT_R16G16B16A16_SFLOAT)) {
+                            std::string lcErr;
+                            s.lightChangeDetector.recordDetectPass(
+                                s.ctx, s.ctx.cmdBuf, *preHdrVk, s.texPreDepthIn, s.texPreMvecIn,
+                                true,
+                                cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f,
+                                cfg->cameraFar > 1.0f ? cfg->cameraFar : 256.0f,
+                                lcErr);
+                        }
+                        std::string lcCapErr;
+                        s.lightChangeDetector.recordCapture(s.ctx, s.ctx.cmdBuf, *preHdrVk, s.texPreDepthIn, lcCapErr);
+                    }
+                }
+            }
+        }
+
+        if (!usedPreOptix && topLeftVk && !preHdrPrepared) {
             if (!s.preTonemap.prepareColorForRr(s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
                                                 true /*flipY GL->VK*/, s.texPreHdrIn, preHdrVk, err)) {
                 s.ctx.endAndSubmitCommands(false, true);
                 return -5;
             }
+            preHdrPrepared = true;
         }
 
-        if (wantRr && preHdrVk) {
+        if (!usedPreOptix && wantRr && preHdrVk) {
             // In live gameplay, record zero-stall pipelined light-change detection against
             // previous frame's denoised output before DLSS-RR runs and updates it.
             if (!preFlashback && cfg->resetHistory == 0u &&
@@ -1084,10 +1267,18 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
             }
         }
 
-        if (!usedPreRr) {
-            if (!wantSvgf && cfg->rrMode == LINRTX_RR_ON) {
+        if (!usedPreRr && !usedPreOptix) {
+            if (!wantSvgf && !wantOptix && cfg->rrMode == LINRTX_RR_ON) {
                 s.ctx.endAndSubmitCommands(false, true);
                 return -5;
+            }
+            if (topLeftVk && !preHdrPrepared) {
+                if (!s.preTonemap.prepareColorForRr(s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
+                                                    true /*flipY GL->VK*/, s.texPreHdrIn, preHdrVk, err)) {
+                    s.ctx.endAndSubmitCommands(false, true);
+                    return -5;
+                }
+                preHdrPrepared = true;
             }
             SharedTexture* svgfIn = topLeftVk ? preHdrVk : &s.texPreHdrIn;
             SharedTexture* svgfOut = nullptr;
@@ -1181,13 +1372,19 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     }
     s.ctx.copySharedToGl(s.texPreHdrOut, cfg->outHdrColorTexGlId, cfg->width, cfg->height);
     s.status.denoiserActive = 1;
+    s.status.optixActive = usedPreOptix ? 1 : 0;
     s.status.dlssdActive = usedPreRr ? 1 : 0;
     s.status.staticAccumFrozen = s.staticAutoStop.isFrozen(1u) ? 1 : 0;
     s.status.staticStableFrames = s.staticAutoStop.stableFrames(1u);
     s.status.lastSceneDelta = s.staticAutoStop.lastSceneDelta(1u);
     s.status.flashbackExportActive = preFlashback ? 1 : 0;
     const char* lockSuffix = s.status.staticAccumFrozen ? " [LOCKED]" : (cfg->f1AccumActive ? " (F1)" : "");
-    if (usedPreRr) {
+    if (usedPreOptix) {
+        std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus),
+                      "Iris Pre-Tonemap OptiX AI %s%s",
+                      (cfg->denoiseMode == LINRTX_DENOISE_OPTIX_TEMPORAL) ? "Temporal" : "Spatial",
+                      lockSuffix);
+    } else if (usedPreRr) {
         s.status.activeRrPreset = activeRrPreset;
         std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus),
                       "Iris Pre-Tonemap DLSS-RR%s", lockSuffix);
@@ -1532,6 +1729,7 @@ void linrtx_shutdown(void) {
         s.lightChangeDetector.destroy(s.ctx);
         s.staticAutoStop.destroy(s.ctx);
         s.preTonemap.destroy(s.ctx);
+        s.optix.destroy(s.ctx);
         s.svgf.destroy(s.ctx);
         s.dlssNr.destroy(s.ctx);
         s.rtxHdr.destroy(s.ctx);

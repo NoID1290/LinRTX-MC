@@ -69,8 +69,14 @@ public final class LinRtxHudOverlay {
         } else {
             sb.append("Native");
         }
-        if ((st.denoiserActive() || cfg.denoiseMode != DenoiseMode.OFF) && !st.dlssdActive()) {
-            sb.append(" • SVGF");
+        if (!st.dlssdActive()) {
+            if (st.optixActive()) {
+                sb.append(cfg.denoiseMode == DenoiseMode.OPTIX_HDR ? " • OptiX 1F" : " • OptiX AI");
+            } else if (cfg.denoiseMode.isOptix() && !st.optixSupported()) {
+                sb.append(" • OptiX(n/a)");
+            } else if (st.denoiserActive() || cfg.denoiseMode != DenoiseMode.OFF) {
+                sb.append(" • SVGF");
+            }
         }
         if (cfg.denoiseNoiseThreshold > 0.0005f) {
             sb.append(String.format(Locale.ROOT, " • NB %.1f%%", cfg.denoiseNoiseThreshold * 100.0f));
@@ -107,7 +113,7 @@ public final class LinRtxHudOverlay {
         int w = font.width(line) + padX * 2 + 2;
         int x = 6;
         int y = 6;
-        boolean active = st.dlssActive() || st.dlssdActive() || st.denoiserActive() || st.dlssnrActive();
+        boolean active = st.dlssActive() || st.dlssdActive() || st.denoiserActive() || st.optixActive() || st.dlssnrActive();
         int accent = st.staticAccumFrozen() ? 0xFF38D9F5 : (active ? 0xFF76B900 : 0xFF556B60);
 
         gui.fillGradient(x, y, x + w, y + 16, 0xCC0D1612, 0xC009100C);

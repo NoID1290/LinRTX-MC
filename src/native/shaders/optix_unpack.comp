@@ -1,0 +1,43 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) writeonly uniform image2D uOutImg;
+layout(std430, set = 0, binding = 1) readonly buffer InDenoisedBuf { uvec2 data[]; } uInDenoisedBuf;
+
+layout(push_constant) uniform PushConstants {
+    uint width;
+    uint height;
+    uint outputIsSrgb;
+    uint pad0;
+} pc;
+
+vec3 sanitizeNonNeg(vec3 c) {
+    bvec3 bad = bvec3(isnan(c.x) || isinf(c.x),
+                      isnan(c.y) || isinf(c.y),
+                      isnan(c.z) || isinf(c.z));
+    return clamp(mix(max(c, vec3(0.0)), vec3(0.0), bad), vec3(0.0), vec3(65504.0));
+}
+
+vec3 linearToSrgb(vec3 c) {
+    c = clamp(c, vec3(0.0), vec3(1.0));
+    bvec3 cutoff = lessThanEqual(c, vec3(0.0031308));
+    vec3 low = c * 12.92;
+    vec3 high = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return mix(high, low, cutoff);
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= pc.width || px.y >= pc.height) return;
+
+    uint idx = px.y * pc.width + px.x;
+    uvec2 packed = uInDenoisedBuf.data[idx];
+    vec2 rg = unpackHalf2x16(packed.x);
+    vec2 ba = unpackHalf2x16(packed.y);
+
+    vec3 rgb = sanitizeNonNeg(vec3(rg, ba.x));
+    if (pc.outputIsSrgb != 0u) {
+        rgb = linearToSrgb(rgb);
+    }
+    imageStore(uOutImg, ivec2(px), vec4(rgb, 1.0));
+}

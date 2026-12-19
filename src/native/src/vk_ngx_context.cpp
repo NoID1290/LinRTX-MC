@@ -305,6 +305,8 @@ bool VkNgxContext::init(const LinRtxInitConfig* cfg) {
             gpuName = props2.properties.deviceName;
             pciVendorId = props2.properties.vendorID;
             pciDeviceId = props2.properties.deviceID;
+            std::memcpy(vkDeviceUuid.data(), idProps.deviceUUID, 16);
+            hasVkDeviceUuid = true;
             gpuArchName = classifyGpuArch(pciVendorId, pciDeviceId, gpuName.c_str());
             uint32_t drv = props2.properties.driverVersion;
             // NVIDIA driver version encoding: major (10b), minor (8b), sub (8b), patch (6b)
@@ -703,6 +705,9 @@ void VkNgxContext::shutdown() {
     dlssnrSupported = false;
     hasCooperativeMatrix = false;
     hasFloat8 = false;
+    hasVkDeviceUuid = false;
+    vkDeviceUuid.fill(0);
+    pendingWaitSem = VK_NULL_HANDLE;
     pciVendorId = 0;
     pciDeviceId = 0;
     gpuArchName.clear();
@@ -981,12 +986,20 @@ void VkNgxContext::waitVkToGlSemaphore(const SharedTexture* const* textures, uin
 }
 
 bool VkNgxContext::beginCommands(bool waitGlSemaphore) {
+    VkSemaphore sem = (waitGlSemaphore && glToVkSem.glSem != 0 && glToVkSem.vkSem != VK_NULL_HANDLE)
+                          ? glToVkSem.vkSem
+                          : VK_NULL_HANDLE;
+    return beginCommandsWithSemaphore(sem);
+}
+
+bool VkNgxContext::beginCommandsWithSemaphore(VkSemaphore waitSem) {
     if (!vkReady) return false;
     vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX);
     vkResetFences(device, 1, &frameFence);
     vkResetCommandBuffer(cmdBuf, 0);
 
-    waitingOnGl = waitGlSemaphore && (glToVkSem.glSem != 0) && (glToVkSem.vkSem != VK_NULL_HANDLE);
+    pendingWaitSem = waitSem;
+    waitingOnGl = (waitSem != VK_NULL_HANDLE);
 
     VkCommandBufferBeginInfo cbi{};
     cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -1000,6 +1013,7 @@ bool VkNgxContext::endAndSubmitCommands(bool signalGlSemaphore, bool waitCpuFenc
     }
     if (vkEndCommandBuffer(cmdBuf) != VK_SUCCESS) {
         waitingOnGl = false;
+        pendingWaitSem = VK_NULL_HANDLE;
         return false;
     }
 
@@ -1009,10 +1023,10 @@ bool VkNgxContext::endAndSubmitCommands(bool signalGlSemaphore, bool waitCpuFenc
     si.pCommandBuffers = &cmdBuf;
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    VkSemaphore waitSems[1] = {glToVkSem.vkSem};
+    VkSemaphore waitSems[1] = {pendingWaitSem};
     VkSemaphore sigSems[1] = {vkToGlSem.vkSem};
 
-    if (waitingOnGl && glToVkSem.vkSem != VK_NULL_HANDLE) {
+    if (waitingOnGl && pendingWaitSem != VK_NULL_HANDLE) {
         si.waitSemaphoreCount = 1;
         si.pWaitSemaphores = waitSems;
         si.pWaitDstStageMask = &waitStage;
@@ -1024,6 +1038,7 @@ bool VkNgxContext::endAndSubmitCommands(bool signalGlSemaphore, bool waitCpuFenc
     }
 
     waitingOnGl = false;
+    pendingWaitSem = VK_NULL_HANDLE;
     if (vkQueueSubmit(graphicsQueue, 1, &si, frameFence) != VK_SUCCESS) {
         return false;
     }

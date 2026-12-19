@@ -60,6 +60,22 @@ vec3 readLinear(vec2 uv) {
     return (pc.inputIsHdr != 0u) ? c : srgbToLinear(c);
 }
 
+float fetchRawDepthAt(ivec2 coord, ivec2 maxCoord) {
+    return texelFetch(uDepthTex, clamp(coord, ivec2(0), maxCoord), 0).r;
+}
+
+float fetchRawDepthUv(vec2 uv, ivec2 dSize, ivec2 dMax) {
+    ivec2 coord = ivec2(clamp(uv, 0.0, 1.0) * vec2(dSize));
+    return fetchRawDepthAt(coord, dMax);
+}
+
+vec2 fetchMvecUv(vec2 uv) {
+    ivec2 mSize = textureSize(uMvecTex, 0);
+    ivec2 mMax = max(mSize - ivec2(1), ivec2(0));
+    ivec2 coord = clamp(ivec2(clamp(uv, 0.0, 1.0) * vec2(mSize)), ivec2(0), mMax);
+    return texelFetch(uMvecTex, coord, 0).rg;
+}
+
 void main() {
     uvec2 px = gl_GlobalInvocationID.xy;
     if (px.x >= pc.workWidth || px.y >= pc.workHeight) return;
@@ -71,9 +87,16 @@ void main() {
     float centerLuma = luminance(centerLin);
     float centerLog = log2(max(centerLuma, 1e-4));
 
-    float rawDepth = textureLod(uDepthTex, uv, 0.0).r;
+    ivec2 dSize = textureSize(uDepthTex, 0);
+    ivec2 dMax = max(dSize - ivec2(1), ivec2(0));
+    ivec2 dCoord = clamp(ivec2(uv * vec2(dSize)), ivec2(0), dMax);
+    float rawDepth = fetchRawDepthAt(dCoord, dMax);
     bool sky = isSkyDepth(rawDepth);
     float zCurr = sky ? pc.farPlane : linearizeDepth(rawDepth);
+
+    // Distance fades: fade contact AO before mid/far terrain and fade geometry effects before DH horizon
+    float nearFieldFade = sky ? 0.0 : (1.0 - smoothstep(min(24.0, pc.farPlane * 0.12), min(72.0, pc.farPlane * 0.35), zCurr));
+    float horizonFade = sky ? 0.0 : (1.0 - smoothstep(pc.farPlane * 0.50, pc.farPlane * 0.94, zCurr));
 
     // Resolution-proportional multi-scale radius so macro illumination & contact AO
     // scale consistently from 720p up to 4K instead of shrinking to a few pixels.
@@ -87,18 +110,59 @@ void main() {
         vec2( 0.707, -0.707), vec2(-0.707, -0.707)
     );
 
-    // Estimate local tangent depth slope so slanted surfaces (floors/walls) do not self-occlude.
-    float zR = linearizeDepth(textureLod(uDepthTex, clamp(uv + vec2(invRes.x, 0.0), 0.0, 1.0), 0.0).r);
-    float zL = linearizeDepth(textureLod(uDepthTex, clamp(uv - vec2(invRes.x, 0.0), 0.0, 1.0), 0.0).r);
-    float zD = linearizeDepth(textureLod(uDepthTex, clamp(uv + vec2(0.0, invRes.y), 0.0, 1.0), 0.0).r);
-    float zU = linearizeDepth(textureLod(uDepthTex, clamp(uv - vec2(0.0, invRes.y), 0.0, 1.0), 0.0).r);
-    float dzdx = (abs(zR - zCurr) < abs(zCurr - zL)) ? (zR - zCurr) : (zCurr - zL);
-    float dzdy = (abs(zD - zCurr) < abs(zCurr - zU)) ? (zD - zCurr) : (zCurr - zU);
+    // Estimate local tangent depth slope on exact depth texels, rejecting sky & depth discontinuities.
+    float dR = fetchRawDepthAt(dCoord + ivec2(1, 0), dMax);
+    float dL = fetchRawDepthAt(dCoord - ivec2(1, 0), dMax);
+    float dD = fetchRawDepthAt(dCoord + ivec2(0, 1), dMax);
+    float dU = fetchRawDepthAt(dCoord - ivec2(0, 1), dMax);
+    float maxSlopeDz = max(zCurr, 0.25) * 0.08;
+    float dzR = (!sky && !isSkyDepth(dR)) ? (linearizeDepth(dR) - zCurr) : 0.0;
+    float dzL = (!sky && !isSkyDepth(dL)) ? (zCurr - linearizeDepth(dL)) : 0.0;
+    float dzD = (!sky && !isSkyDepth(dD)) ? (linearizeDepth(dD) - zCurr) : 0.0;
+    float dzU = (!sky && !isSkyDepth(dU)) ? (zCurr - linearizeDepth(dU)) : 0.0;
+    bool validR = !sky && !isSkyDepth(dR) && (abs(dzR) <= maxSlopeDz);
+    bool validL = !sky && !isSkyDepth(dL) && (abs(dzL) <= maxSlopeDz);
+    bool validD = !sky && !isSkyDepth(dD) && (abs(dzD) <= maxSlopeDz);
+    bool validU = !sky && !isSkyDepth(dU) && (abs(dzU) <= maxSlopeDz);
+
+    float dzdx = 0.0;
+    if (validR && validL) {
+        dzdx = (abs(dzR) < abs(dzL)) ? dzR : dzL;
+    } else if (validR) {
+        dzdx = dzR;
+    } else if (validL) {
+        dzdx = dzL;
+    }
+    float dzdy = 0.0;
+    if (validD && validU) {
+        dzdy = (abs(dzD) < abs(dzU)) ? dzD : dzU;
+    } else if (validD) {
+        dzdy = dzD;
+    } else if (validU) {
+        dzdy = dzU;
+    }
+    vec2 depthToWorkScale = vec2(dSize) / vec2(float(pc.workWidth), float(pc.workHeight));
+    dzdx *= depthToWorkScale.x;
+    dzdy *= depthToWorkScale.y;
+
+    // Local 1-color-pixel gradient for DoF blur detection
+    ivec2 cSize = textureSize(uColorTex, 0);
+    vec2 gradStepUv = 1.0 / max(vec2(cSize), vec2(1.0));
+    float lR = luminance(readLinear(uv + vec2(gradStepUv.x, 0.0)));
+    float lL = luminance(readLinear(uv - vec2(gradStepUv.x, 0.0)));
+    float lD = luminance(readLinear(uv + vec2(0.0, gradStepUv.y)));
+    float lU = luminance(readLinear(uv - vec2(0.0, gradStepUv.y)));
+    float grad1 = max(max(abs(lR - centerLuma), abs(lL - centerLuma)),
+                      max(abs(lD - centerLuma), abs(lU - centerLuma)));
 
     float sumLog = centerLog * 1.25;
     float sumWeight = 1.25;
+    float geomAccum = horizonFade * 1.5;
+    float geomWeightSum = 1.5;
     float aoAccum = 0.0;
     float aoSamples = 0.0;
+    float wideMaxDiff = 0.0;
+    float ring1SkyCount = 0.0;
 
     // Ring 1 (near contact AO + local lighting, ~5px) and Ring 2 (mid-scale bounce, ~18px)
     const float kRadiiFast[2] = float[](5.0, 18.0);
@@ -115,21 +179,31 @@ void main() {
             vec2 offsetPx = kDirs[d] * radPx;
             vec2 suv = clamp(uv + offsetPx * invRes, 0.0, 1.0);
 
-            float sRawD = textureLod(uDepthTex, suv, 0.0).r;
+            float sRawD = fetchRawDepthUv(suv, dSize, dMax);
             bool sSky = isSkyDepth(sRawD);
             float sZ = sSky ? pc.farPlane : linearizeDepth(sRawD);
 
-            // Wide edge-preserving illumination average (stays on similar depth surfaces)
+            // Color-bilateral multi-scale illumination average (never snaps across depth silhouettes)
             float sLuma = luminance(readLinear(suv));
             float sLog = log2(max(sLuma, 1e-4));
-            float relDz = abs(sZ - zCurr) / max(zCurr, 0.4);
-            float wZ = exp(-relDz * (r == 2 ? 2.0 : 3.5));
-            float w = wZ * ringLogW;
+            if (r < 2) {
+                wideMaxDiff = max(wideMaxDiff, abs(sLuma - centerLuma));
+                float sHorizon = sSky ? 0.0 : (1.0 - smoothstep(pc.farPlane * 0.50, pc.farPlane * 0.94, sZ));
+                geomAccum += sHorizon * ringLogW;
+                geomWeightSum += ringLogW;
+            }
+            if (r == 0 && sSky) {
+                ring1SkyCount += 1.0;
+            }
+            float dLog = sLog - centerLog;
+            float sigmaLog = (r == 0) ? 0.85 : ((r == 1) ? 1.15 : 1.45);
+            float wL = exp(-(dLog * dLog) / (2.0 * sigmaLog * sigmaLog));
+            float w = wL * ringLogW;
             sumLog += sLog * w;
             sumWeight += w;
 
             // Screen-space contact ambient occlusion: neighbor closer than tangent plane occludes center
-            if (!sky && !sSky && r < 2) {
+            if (!sky && !sSky && r < 2 && nearFieldFade > 0.001) {
                 float expectedZ = zCurr + dzdx * offsetPx.x + dzdy * offsetPx.y;
                 float dz = expectedZ - sZ; // positive => neighbor is closer to camera (occluder)
                 float bias = max(0.035, zCurr * 0.008);
@@ -143,20 +217,29 @@ void main() {
         }
     }
 
+    float ring1SkyFrac = ring1SkyCount / 8.0;
+    float contrastActive = smoothstep(0.03, 0.12, wideMaxDiff);
+    float sharpRatio = grad1 / max(wideMaxDiff, 1e-3);
+    float dofBlur = contrastActive * (1.0 - smoothstep(0.10, 0.34, sharpRatio));
+    float focusConf = 1.0 - dofBlur;
+
     float localLogLuma = sumLog / max(sumWeight, 1e-4);
     float contactAO = (aoSamples > 0.5 && !sky)
         ? clamp(1.0 - (aoAccum / aoSamples) * 1.45, 0.22, 1.0)
         : 1.0;
+    float upscaleRatio = max(float(cSize.x) / max(float(dSize.x), 1.0),
+                             float(cSize.y) / max(float(dSize.y), 1.0));
+    float aoResConf = clamp(1.0 - (upscaleRatio - 1.0) * 0.60, 0.25, 1.0);
+    float aoWeight = nearFieldFade * focusConf * aoResConf * smoothstep(0.85, 1.0, 1.0 - ring1SkyFrac);
+    contactAO = mix(1.0, contactAO, aoWeight);
 
-    // 2. Heuristic auto-mask: attenuate processing on sky & fast disocclusions
-    vec2 mv = textureLod(uMvecTex, uv, 0.0).rg;
+    // 2. Heuristic auto-mask: smoothly attenuate processing near sky, DH horizon, DoF bokeh, & fast disocclusions
+    vec2 mv = fetchMvecUv(uv);
     float mvMag = length(mv * vec2(float(pc.workWidth), float(pc.workHeight)));
-    float autoMask = 1.0;
-    if (pc.useAutoMask != 0u) {
-        float skyMask = sky ? 0.20 : 1.0;
-        float motionMask = 1.0 - 0.25 * smoothstep(6.0, 32.0, mvMag);
-        autoMask = skyMask * motionMask;
-    }
+    float smoothGeom = clamp(geomAccum / max(geomWeightSum, 1e-4), 0.0, 1.0);
+    float skyMask = mix(0.20, 1.0, smoothGeom);
+    float motionMask = 1.0 - 0.25 * smoothstep(6.0, 32.0, mvMag);
+    float autoMask = (pc.useAutoMask != 0u) ? (skyMask * motionMask) : 1.0;
 
     // 3. Temporal stabilization via backward motion vectors (eliminates AO/relight flicker)
     vec2 prevUv = uv + mv;

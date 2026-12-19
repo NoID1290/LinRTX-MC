@@ -77,6 +77,12 @@ public final class LinRtxPresetProfile {
             DenoiseMode.SVGF_ATROUS, RayReconstructionMode.AUTO
         ),
         new Bundle(
+            "Path Tracing / CineX (OptiX AI Temporal)",
+            "Native DLAA, Pre-Tonemap OptiX AI Temporal + Flow + Natural HDR",
+            DlssMode.DLAA, DlssPreset.K, 0.0f, FrameGenMode.OFF, HdrEngineMode.AUTO, HdrTonePreset.NATURAL,
+            DenoiseMode.OPTIX_TEMPORAL, RayReconstructionMode.OFF
+        ),
+        new Bundle(
             "DLSS 4.5 Max FPS (Preset L + 4x FG)",
             "Ultra Performance 4.5 Transformer + 4x Multi-Frame + Vivid HDR",
             DlssMode.ULTRA_PERFORMANCE, DlssPreset.L, 0.35f, FrameGenMode.X4, HdrEngineMode.AUTO, HdrTonePreset.VIVID

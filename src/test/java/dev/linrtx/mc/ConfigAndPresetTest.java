@@ -34,6 +34,8 @@ class ConfigAndPresetTest {
         cfg.autoStopAccum = false;
         cfg.autoStopFrames = 2;           // clamp to 8
         cfg.flashbackSubFrames = 99;      // clamp to 16
+        cfg.optixBlendFactor = 2.5f;      // clamp to 1.0f
+        cfg.optixFlowTrust = false;
         cfg.neuralMode = NeuralEngineMode.AUTO;
         cfg.neuralStyle = NeuralStyle.CINEMATIC;
         cfg.neuralPreset = NeuralPreset.SMALL_FP8;
@@ -67,6 +69,8 @@ class ConfigAndPresetTest {
         assertFalse(reloaded.autoStopAccum);
         assertEquals(8, reloaded.autoStopFrames);
         assertEquals(16, reloaded.flashbackSubFrames);
+        assertEquals(1.0f, reloaded.optixBlendFactor, 1e-5f);
+        assertFalse(reloaded.optixFlowTrust);
         assertEquals(NeuralEngineMode.AUTO, reloaded.neuralMode);
         assertEquals(NeuralStyle.CINEMATIC, reloaded.neuralStyle);
         assertEquals(NeuralPreset.SMALL_FP8, reloaded.neuralPreset);
@@ -109,6 +113,33 @@ class ConfigAndPresetTest {
         LinRtxPresetProfile.applyProfile(cfg, ptProfile);
         assertEquals(DenoiseMode.SVGF_ATROUS, cfg.denoiseMode);
         assertEquals(RayReconstructionMode.AUTO, cfg.rrMode);
+    }
+
+    @Test
+    void optixDenoiseModesAndProfileWork(@TempDir Path tempDir) {
+        assertTrue(DenoiseMode.OPTIX_TEMPORAL.isOptix());
+        assertTrue(DenoiseMode.OPTIX_HDR.isOptix());
+        assertFalse(DenoiseMode.SVGF_ATROUS.isOptix());
+        assertEquals(3, DenoiseMode.OPTIX_TEMPORAL.nativeId);
+        assertEquals(4, DenoiseMode.OPTIX_HDR.nativeId);
+
+        LinRtxPresetProfile.Bundle optixProfile = LinRtxPresetProfile.PROFILES.stream()
+            .filter(p -> p.name().contains("OptiX"))
+            .findFirst()
+            .orElseThrow();
+        LinRtxConfig cfg = new LinRtxConfig();
+        LinRtxPresetProfile.applyProfile(cfg, optixProfile);
+        assertEquals(DenoiseMode.OPTIX_TEMPORAL, cfg.denoiseMode);
+        assertEquals(RayReconstructionMode.OFF, cfg.rrMode);
+
+        Path cfgPath = tempDir.resolve("optix_linrtx.json");
+        cfg.denoiseMode = DenoiseMode.OPTIX_HDR;
+        cfg.optixBlendFactor = -0.5f; // clamp to 0.0f
+        cfg.save(cfgPath);
+        LinRtxConfig reloaded = LinRtxConfig.load(cfgPath);
+        assertEquals(DenoiseMode.OPTIX_HDR, reloaded.denoiseMode);
+        assertEquals(0.0f, reloaded.optixBlendFactor, 1e-5f);
+        assertTrue(reloaded.optixFlowTrust);
     }
 
     @Test

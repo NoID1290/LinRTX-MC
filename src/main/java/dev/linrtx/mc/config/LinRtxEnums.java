@@ -134,7 +134,9 @@ public final class LinRtxEnums {
     public enum DenoiseMode {
         OFF(0, "Off"),
         SVGF_ATROUS(1, "SVGF + À-Trous Wavelet (High Quality)"),
-        SVGF_FAST(2, "SVGF Fast (2-Pass À-Trous)");
+        SVGF_FAST(2, "SVGF Fast (2-Pass À-Trous)"),
+        OPTIX_TEMPORAL(3, "NVIDIA OptiX AI Temporal (HDR + Flow)"),
+        OPTIX_HDR(4, "NVIDIA OptiX AI Single-Frame (Zero Lag)");
 
         public final int nativeId;
         public final String displayName;
@@ -142,6 +144,10 @@ public final class LinRtxEnums {
         DenoiseMode(int nativeId, String displayName) {
             this.nativeId = nativeId;
             this.displayName = displayName;
+        }
+
+        public boolean isOptix() {
+            return this == OPTIX_TEMPORAL || this == OPTIX_HDR;
         }
     }
 

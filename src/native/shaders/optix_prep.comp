@@ -1,0 +1,202 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uColorTex;
+layout(set = 0, binding = 1) uniform sampler2D uDepthTex;
+layout(set = 0, binding = 2) uniform sampler2D uMvecTex;
+layout(set = 0, binding = 3) uniform sampler2D uAlbedoOptTex;
+layout(set = 0, binding = 4) uniform sampler2D uNormalsOptTex;
+layout(set = 0, binding = 5) uniform sampler2D uMaterialOptTex;
+layout(set = 0, binding = 6) uniform sampler2D uPrevGeoTex;
+
+layout(set = 0, binding = 7) writeonly uniform image2D uCurrGeoImg;
+
+layout(std430, set = 0, binding = 8) writeonly buffer OutBeautyBuf { uvec2 data[]; } uOutBeautyBuf;
+layout(std430, set = 0, binding = 9) writeonly buffer OutAlbedoBuf { uvec2 data[]; } uOutAlbedoBuf;
+layout(std430, set = 0, binding = 10) writeonly buffer OutNormalBuf { uvec2 data[]; } uOutNormalBuf;
+layout(std430, set = 0, binding = 11) writeonly buffer OutFlowBuf { uint data[]; } uOutFlowBuf;
+layout(std430, set = 0, binding = 12) writeonly buffer OutFlowTrustBuf { float data[]; } uOutFlowTrustBuf;
+
+layout(push_constant) uniform PushConstants {
+    uint width;
+    uint height;
+    uint flipColorY;
+    uint inputIsSrgb;
+    uint hasAlbedo;
+    uint hasNormals;
+    uint hasMaterial;
+    uint normalsAreWorld;
+    uint normalsPacked01;
+    uint reverseZ;
+    uint depthIsTopLeft;
+    uint hasPrevGeo;
+    uint flowTrustEnabled;
+    uint writeGuides;
+    uint pad1;
+    uint pad2;
+    float nearPlane;
+    float farPlane;
+    float jitterDeltaX;
+    float jitterDeltaY;
+    vec4 viewRow0;
+    vec4 viewRow1;
+    vec4 viewRow2;
+} pc;
+
+vec3 sanitizeNonNeg(vec3 c) {
+    bvec3 bad = bvec3(isnan(c.x) || isinf(c.x),
+                      isnan(c.y) || isinf(c.y),
+                      isnan(c.z) || isinf(c.z));
+    return clamp(mix(max(c, vec3(0.0)), vec3(0.0), bad), vec3(0.0), vec3(65504.0));
+}
+
+vec3 srgbToLinear(vec3 c) {
+    c = clamp(c, vec3(0.0), vec3(1.0));
+    bvec3 cutoff = lessThanEqual(c, vec3(0.04045));
+    vec3 low = c / 12.92;
+    vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, cutoff);
+}
+
+bool isSkyDepth(float rawDepth) {
+    return (pc.reverseZ != 0u) ? (rawDepth <= 1e-6) : (rawDepth >= 1.0 - 1e-6);
+}
+
+float linearizeDepth(float rawDepth) {
+    float n = max(pc.nearPlane, 0.01);
+    float f = max(pc.farPlane, n + 1.0);
+    float z = clamp(rawDepth, 0.0, 1.0);
+    if (pc.reverseZ != 0u) {
+        return (n * f) / max(1e-6, z * (f - n) + n);
+    }
+    return (n * f) / max(1e-6, f - z * (f - n));
+}
+
+vec3 viewToWorldNormal(vec3 viewN) {
+    vec3 w = viewN.x * pc.viewRow0.xyz
+           + viewN.y * pc.viewRow1.xyz
+           + viewN.z * pc.viewRow2.xyz;
+    float l2 = dot(w, w);
+    return (l2 > 1e-8 && !isnan(l2) && !isinf(l2)) ? (w * inversesqrt(l2)) : vec3(0.0, 1.0, 0.0);
+}
+
+vec3 depthViewNormal(ivec2 ipx) {
+    int maxX = max(int(pc.width) - 1, 0);
+    int maxY = max(int(pc.height) - 1, 0);
+    float zC = linearizeDepth(texelFetch(uDepthTex, ipx, 0).r);
+    float zR = linearizeDepth(texelFetch(uDepthTex, ivec2(min(ipx.x + 1, maxX), ipx.y), 0).r);
+    float zL = linearizeDepth(texelFetch(uDepthTex, ivec2(max(ipx.x - 1, 0), ipx.y), 0).r);
+    float zD = linearizeDepth(texelFetch(uDepthTex, ivec2(ipx.x, min(ipx.y + 1, maxY)), 0).r);
+    float zU = linearizeDepth(texelFetch(uDepthTex, ivec2(ipx.x, max(ipx.y - 1, 0)), 0).r);
+
+    float dzdx = (abs(zR - zC) < abs(zC - zL)) ? (zR - zC) : (zC - zL);
+    float dzdy = (abs(zD - zC) < abs(zC - zU)) ? (zD - zC) : (zC - zU);
+    float ny = (pc.depthIsTopLeft != 0u) ? (-dzdy) : dzdy;
+    float scale = max(zC * 0.0025, 1e-4);
+    vec3 n = vec3(dzdx, ny, scale);
+    float len2 = dot(n, n);
+    return (len2 > 1e-10 && !isnan(len2) && !isinf(len2)) ? (n * inversesqrt(len2)) : vec3(0.0, 0.0, 1.0);
+}
+
+uvec2 packHalf4(vec4 v) {
+    return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+}
+
+void main() {
+    uvec2 px = gl_GlobalInvocationID.xy;
+    if (px.x >= pc.width || px.y >= pc.height) return;
+
+    ivec2 ipx = ivec2(px);
+    ivec2 colorPx = (pc.flipColorY != 0u) ? ivec2(ipx.x, int(pc.height) - 1 - ipx.y) : ipx;
+    uint idx = px.y * pc.width + px.x;
+
+    vec3 col = sanitizeNonNeg(texelFetch(uColorTex, colorPx, 0).rgb);
+    if (pc.inputIsSrgb != 0u) {
+        col = srgbToLinear(col);
+    }
+    uOutBeautyBuf.data[idx] = packHalf4(vec4(col, 1.0));
+
+    float rawD = texelFetch(uDepthTex, ipx, 0).r;
+    vec4 rawN = (pc.hasNormals != 0u) ? texelFetch(uNormalsOptTex, ipx, 0) : vec4(0.0);
+    bool sky = isSkyDepth(rawD) && !(pc.hasNormals != 0u && rawN.a >= 0.5);
+    float zCurr = sky ? -1.0 : linearizeDepth(rawD);
+
+    vec3 worldN = vec3(0.0);
+    if (!sky && pc.writeGuides != 0u) {
+        if (pc.hasNormals != 0u) {
+            vec3 n = (pc.normalsPacked01 != 0u) ? (rawN.xyz * 2.0 - 1.0) : rawN.xyz;
+            float nLen2 = dot(n, n);
+            if (any(isnan(n)) || any(isinf(n)) || nLen2 < 1e-6) {
+                worldN = viewToWorldNormal(depthViewNormal(ipx));
+            } else {
+                n *= inversesqrt(nLen2);
+                worldN = (pc.normalsAreWorld != 0u) ? n : viewToWorldNormal(n);
+            }
+        } else {
+            worldN = viewToWorldNormal(depthViewNormal(ipx));
+        }
+    }
+    if (pc.writeGuides != 0u) {
+        uOutNormalBuf.data[idx] = packHalf4(vec4(worldN, 1.0));
+
+        vec3 tone = col / (vec3(1.0) + col);
+        vec3 alb = clamp(tone, vec3(0.0), vec3(1.0));
+        if (!sky) {
+            if (pc.hasAlbedo != 0u) {
+                vec3 a = sanitizeNonNeg(texelFetch(uAlbedoOptTex, ipx, 0).rgb);
+                alb = clamp(a, vec3(0.0), vec3(1.0));
+                if (pc.hasMaterial != 0u) {
+                    vec4 m = texelFetch(uMaterialOptTex, ipx, 0);
+                    if (!any(isnan(m)) && !any(isinf(m)) && m.b > 0.05) {
+                        float emBlend = smoothstep(0.05, 0.45, m.b);
+                        alb = mix(alb, clamp(tone, vec3(0.0), vec3(1.0)), emBlend);
+                    }
+                }
+            } else {
+                alb = clamp(tone * 0.85, vec3(0.03), vec3(0.95));
+            }
+        }
+        uOutAlbedoBuf.data[idx] = packHalf4(vec4(alb, 1.0));
+    }
+
+    vec2 mv = texelFetch(uMvecTex, ipx, 0).rg;
+    if (any(isnan(mv)) || any(isinf(mv))) {
+        mv = vec2(0.0);
+    }
+    vec2 resF = vec2(float(pc.width), float(pc.height));
+    vec2 flowPx = -mv * resF + vec2(pc.jitterDeltaX, pc.jitterDeltaY);
+    flowPx = clamp(flowPx, vec2(-65504.0), vec2(65504.0));
+    uOutFlowBuf.data[idx] = packHalf2x16(flowPx);
+
+    imageStore(uCurrGeoImg, ipx, vec4(worldN, zCurr));
+
+    if (pc.flowTrustEnabled != 0u) {
+        float trust = 1.0;
+        if (pc.hasPrevGeo != 0u) {
+            vec2 currUv = (vec2(ipx) + 0.5) / resF;
+            vec2 prevUv = currUv - (flowPx / resF);
+            if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
+                trust = 0.0;
+            } else {
+                vec4 prevGeo = textureLod(uPrevGeoTex, prevUv, 0.0);
+                float prevZ = prevGeo.w;
+                bool prevSky = (prevZ <= 0.0);
+                if (sky != prevSky) {
+                    trust = 0.0;
+                } else if (!sky) {
+                    float relDz = abs(prevZ - zCurr) / max(zCurr, 0.15);
+                    float depthTrust = 1.0 - smoothstep(0.06, 0.18, relDz);
+                    vec3 prevN = prevGeo.xyz;
+                    float pnLen2 = dot(prevN, prevN);
+                    float normTrust = 1.0;
+                    if (pnLen2 > 1e-6 && dot(worldN, worldN) > 1e-6) {
+                        float nd = dot(worldN, prevN * inversesqrt(pnLen2));
+                        normTrust = smoothstep(0.55, 0.88, nd);
+                    }
+                    trust = clamp(depthTrust * normTrust, 0.0, 1.0);
+                }
+            }
+        }
+        uOutFlowTrustBuf.data[idx] = trust;
+    }
+}

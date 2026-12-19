@@ -115,15 +115,18 @@ public final class LinRtxNative {
         ValueLayout.JAVA_FLOAT.withName("denoiseNoiseThreshold"),// 648
         ValueLayout.JAVA_INT.withName("autoStopEnabled"),       // 652
         ValueLayout.JAVA_INT.withName("autoStopFrames"),        // 656
-        ValueLayout.JAVA_FLOAT.withName("autoStopSensitivity")  // 660
+        ValueLayout.JAVA_FLOAT.withName("autoStopSensitivity"), // 660
+        ValueLayout.JAVA_FLOAT.withName("optixBlendFactor"),    // 664
+        ValueLayout.JAVA_INT.withName("optixFlowTrustEnabled")  // 668
     );
 
-    public static final int LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE = 1 << 0;
-    public static final int LINRTX_FRAME_FLAG_CAMERA_STATIC        = 1 << 1;
-    public static final int LINRTX_FRAME_FLAG_FLASHBACK_EXPORT     = 1 << 2;
-    public static final int LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT   = 1 << 0;
+    public static final int LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE    = 1 << 0;
+    public static final int LINRTX_FRAME_FLAG_CAMERA_STATIC           = 1 << 1;
+    public static final int LINRTX_FRAME_FLAG_FLASHBACK_EXPORT        = 1 << 2;
+    public static final int LINRTX_FRAME_FLAG_PRETONEMAP_OPTIX_ACTIVE = 1 << 3;
+    public static final int LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT      = 1 << 0;
 
-    // LinRtxDenoiseConfig (536 bytes)
+    // LinRtxDenoiseConfig (544 bytes)
     public static final StructLayout DENOISE_CONFIG_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("width"),                 // 4
@@ -175,10 +178,12 @@ public final class LinRtxNative {
         ValueLayout.JAVA_INT.withName("autoStopFrames"),        // 520
         ValueLayout.JAVA_INT.withName("flags"),                 // 524
         ValueLayout.JAVA_INT.withName("materialTexGlId"),       // 528
-        ValueLayout.JAVA_INT.withName("materialFormatGl")       // 532
+        ValueLayout.JAVA_INT.withName("materialFormatGl"),      // 532
+        ValueLayout.JAVA_FLOAT.withName("optixBlendFactor"),    // 536
+        ValueLayout.JAVA_INT.withName("optixFlowTrustEnabled")  // 540
     );
 
-    // LinRtxStatus (1368 bytes)
+    // LinRtxStatus (1440 bytes)
     public static final StructLayout STATUS_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("vkReady"),               // 4
@@ -221,7 +226,10 @@ public final class LinRtxNative {
         ValueLayout.JAVA_INT.withName("staticAccumFrozen"),     // 1352
         ValueLayout.JAVA_INT.withName("staticStableFrames"),    // 1356
         ValueLayout.JAVA_FLOAT.withName("lastSceneDelta"),      // 1360
-        ValueLayout.JAVA_INT.withName("flashbackExportActive")  // 1364
+        ValueLayout.JAVA_INT.withName("flashbackExportActive"), // 1364
+        ValueLayout.JAVA_INT.withName("optixSupported"),        // 1368
+        ValueLayout.JAVA_INT.withName("optixActive"),           // 1372
+        MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("optixVersion") // 1376
     );
 
     public record StatusSnapshot(
@@ -265,14 +273,18 @@ public final class LinRtxNative {
         boolean staticAccumFrozen,
         int staticStableFrames,
         float lastSceneDelta,
-        boolean flashbackExportActive
+        boolean flashbackExportActive,
+        boolean optixSupported,
+        boolean optixActive,
+        String optixVersion
     ) {
         public static final StatusSnapshot EMPTY = new StatusSnapshot(
             false, false, false, false, false, false, false, false, false, false, false,
             1, 0, 0, 0, "Not initialized", "-", "-", "-", "Inactive", "OpenGL Swap", "",
             false, false, false, 0, "-", "Inactive",
             false, false, false, false, false, 0, "-", "-", "Off",
-            false, 0, 0.0f, false
+            false, 0, 0.0f, false,
+            false, false, "-"
         );
     }
 
@@ -546,7 +558,10 @@ public final class LinRtxNative {
                 statusSeg.get(ValueLayout.JAVA_INT, 1352) != 0,
                 statusSeg.get(ValueLayout.JAVA_INT, 1356),
                 statusSeg.get(ValueLayout.JAVA_FLOAT, 1360),
-                statusSeg.get(ValueLayout.JAVA_INT, 1364) != 0
+                statusSeg.get(ValueLayout.JAVA_INT, 1364) != 0,
+                statusSeg.get(ValueLayout.JAVA_INT, 1368) != 0,
+                statusSeg.get(ValueLayout.JAVA_INT, 1372) != 0,
+                readCString(statusSeg, 1376, 64)
             );
         } catch (Throwable t) {
             return StatusSnapshot.EMPTY;

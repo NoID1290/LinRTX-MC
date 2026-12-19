@@ -17,13 +17,24 @@ bool ComputePass::initMulti(VkDevice device,
                             uint32_t samplerCount,
                             uint32_t storageCount,
                             uint32_t pushConstantSize) {
+    return initEx(device, spirvWords, spirvByteSize, samplerCount, storageCount, 0u, pushConstantSize);
+}
+
+bool ComputePass::initEx(VkDevice device,
+                         const uint32_t* spirvWords,
+                         size_t spirvByteSize,
+                         uint32_t samplerCount,
+                         uint32_t storageImageCount,
+                         uint32_t storageBufferCount,
+                         uint32_t pushConstantSize) {
     destroy(device);
     if (device == VK_NULL_HANDLE || !spirvWords || spirvByteSize == 0 ||
-        (samplerCount == 0 && storageCount == 0)) {
+        (samplerCount == 0 && storageImageCount == 0 && storageBufferCount == 0)) {
         return false;
     }
     samplerCount_ = samplerCount;
-    storageCount_ = storageCount;
+    storageCount_ = storageImageCount;
+    bufferCount_ = storageBufferCount;
 
     if (samplerCount > 0) {
         VkSamplerCreateInfo sci{};
@@ -40,13 +51,17 @@ bool ComputePass::initMulti(VkDevice device,
         }
     }
 
-    const uint32_t totalBindings = samplerCount + storageCount;
+    const uint32_t totalBindings = samplerCount + storageImageCount + storageBufferCount;
     std::vector<VkDescriptorSetLayoutBinding> bindings(totalBindings);
     for (uint32_t i = 0; i < totalBindings; ++i) {
         bindings[i].binding = i;
-        bindings[i].descriptorType = (i < samplerCount)
-                                         ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                                         : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        if (i < samplerCount) {
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        } else if (i < samplerCount + storageImageCount) {
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        } else {
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        }
         bindings[i].descriptorCount = 1;
         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
@@ -101,16 +116,21 @@ bool ComputePass::initMulti(VkDevice device,
         return false;
     }
 
-    VkDescriptorPoolSize poolSizes[2]{};
+    VkDescriptorPoolSize poolSizes[3]{};
     uint32_t poolSizeCount = 0;
     if (samplerCount > 0) {
         poolSizes[poolSizeCount].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         poolSizes[poolSizeCount].descriptorCount = kMaxSets * samplerCount;
         ++poolSizeCount;
     }
-    if (storageCount > 0) {
+    if (storageImageCount > 0) {
         poolSizes[poolSizeCount].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        poolSizes[poolSizeCount].descriptorCount = kMaxSets * storageCount;
+        poolSizes[poolSizeCount].descriptorCount = kMaxSets * storageImageCount;
+        ++poolSizeCount;
+    }
+    if (storageBufferCount > 0) {
+        poolSizes[poolSizeCount].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSizes[poolSizeCount].descriptorCount = kMaxSets * storageBufferCount;
         ++poolSizeCount;
     }
 
@@ -168,6 +188,7 @@ void ComputePass::destroy(VkDevice device) {
     sampler_ = VK_NULL_HANDLE;
     samplerCount_ = 0;
     storageCount_ = 0;
+    bufferCount_ = 0;
 }
 
 void ComputePass::dispatch(VkCommandBuffer cmd,
@@ -193,13 +214,32 @@ void ComputePass::dispatchMulti(VkCommandBuffer cmd,
                                 uint32_t height,
                                 const void* pushConstants,
                                 uint32_t pushConstantSize) {
+    dispatchEx(cmd, device, samplers, samplerCount, storageImages, storageCount,
+               nullptr, 0u, width, height, pushConstants, pushConstantSize);
+}
+
+void ComputePass::dispatchEx(VkCommandBuffer cmd,
+                             VkDevice device,
+                             const SharedTexture* const* samplers,
+                             uint32_t samplerCount,
+                             const SharedTexture* const* storageImages,
+                             uint32_t storageImageCount,
+                             const VkBuffer* storageBuffers,
+                             uint32_t storageBufferCount,
+                             uint32_t width,
+                             uint32_t height,
+                             const void* pushConstants,
+                             uint32_t pushConstantSize) {
     if (!valid() || width == 0 || height == 0 ||
-        samplerCount != samplerCount_ || storageCount != storageCount_) {
+        samplerCount != samplerCount_ || storageImageCount != storageCount_ ||
+        storageBufferCount != bufferCount_) {
         return;
     }
 
-    const uint32_t total = samplerCount + storageCount;
-    std::vector<VkDescriptorImageInfo> infos(total);
+    const uint32_t totalImages = samplerCount + storageImageCount;
+    const uint32_t total = totalImages + storageBufferCount;
+    std::vector<VkDescriptorImageInfo> imgInfos(totalImages);
+    std::vector<VkDescriptorBufferInfo> bufInfos(storageBufferCount);
     std::vector<VkWriteDescriptorSet> writes(total);
 
     VkDescriptorSet set = descSets_[nextSet_];
@@ -207,30 +247,45 @@ void ComputePass::dispatchMulti(VkCommandBuffer cmd,
 
     for (uint32_t i = 0; i < samplerCount; ++i) {
         if (!samplers || !samplers[i] || !samplers[i]->valid()) return;
-        infos[i].sampler = sampler_;
-        infos[i].imageView = samplers[i]->view;
-        infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imgInfos[i].sampler = sampler_;
+        imgInfos[i].imageView = samplers[i]->view;
+        imgInfos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = set;
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
         writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].pImageInfo = &infos[i];
+        writes[i].pImageInfo = &imgInfos[i];
     }
 
-    for (uint32_t i = 0; i < storageCount; ++i) {
+    for (uint32_t i = 0; i < storageImageCount; ++i) {
         const uint32_t idx = samplerCount + i;
         if (!storageImages || !storageImages[i] || !storageImages[i]->valid()) return;
-        infos[idx].imageView = storageImages[i]->view;
-        infos[idx].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        imgInfos[idx].imageView = storageImages[i]->view;
+        imgInfos[idx].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
         writes[idx].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[idx].dstSet = set;
         writes[idx].dstBinding = idx;
         writes[idx].descriptorCount = 1;
         writes[idx].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        writes[idx].pImageInfo = &infos[idx];
+        writes[idx].pImageInfo = &imgInfos[idx];
+    }
+
+    for (uint32_t i = 0; i < storageBufferCount; ++i) {
+        const uint32_t idx = totalImages + i;
+        if (!storageBuffers || storageBuffers[i] == VK_NULL_HANDLE) return;
+        bufInfos[i].buffer = storageBuffers[i];
+        bufInfos[i].offset = 0;
+        bufInfos[i].range = VK_WHOLE_SIZE;
+
+        writes[idx].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[idx].dstSet = set;
+        writes[idx].dstBinding = idx;
+        writes[idx].descriptorCount = 1;
+        writes[idx].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[idx].pBufferInfo = &bufInfos[i];
     }
 
     vkUpdateDescriptorSets(device, total, writes.data(), 0, nullptr);

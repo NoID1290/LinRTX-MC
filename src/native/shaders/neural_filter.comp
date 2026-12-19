@@ -96,15 +96,41 @@ float computeOrganicSkinMask(vec3 lin) {
     return clamp(warmBias * satBand * lumaBand, 0.0, 1.0);
 }
 
-// Reconstruct approximate view-space normal from reverse-Z depth for directional material sheen
-vec3 reconstructDepthNormal(vec2 uv, vec2 invRes, float zC) {
-    float zR = linearizeDepth(textureLod(uDepthTex, clamp(uv + vec2(invRes.x, 0.0), 0.0, 1.0), 0.0).r);
-    float zL = linearizeDepth(textureLod(uDepthTex, clamp(uv - vec2(invRes.x, 0.0), 0.0, 1.0), 0.0).r);
-    float zD = linearizeDepth(textureLod(uDepthTex, clamp(uv + vec2(0.0, invRes.y), 0.0, 1.0), 0.0).r);
-    float zU = linearizeDepth(textureLod(uDepthTex, clamp(uv - vec2(0.0, invRes.y), 0.0, 1.0), 0.0).r);
-    float dzdx = (abs(zR - zC) < abs(zC - zL)) ? (zR - zC) : (zC - zL);
-    float dzdy = (abs(zD - zC) < abs(zC - zU)) ? (zD - zC) : (zC - zU);
-    float scale = max(zC * 0.0032, 1e-4);
+float fetchRawDepthAt(ivec2 coord, ivec2 maxCoord) {
+    return texelFetch(uDepthTex, clamp(coord, ivec2(0), maxCoord), 0).r;
+}
+
+// Reconstruct approximate view-space normal on exact depth texels with silhouette fade
+vec3 reconstructDepthNormal(ivec2 dCoord, ivec2 dMax, ivec2 dSize, float zC, out float silhouetteConf) {
+    float dR = fetchRawDepthAt(dCoord + ivec2(1, 0), dMax);
+    float dL = fetchRawDepthAt(dCoord - ivec2(1, 0), dMax);
+    float dD = fetchRawDepthAt(dCoord + ivec2(0, 1), dMax);
+    float dU = fetchRawDepthAt(dCoord - ivec2(0, 1), dMax);
+
+    bool skyR = isSkyDepth(dR);
+    bool skyL = isSkyDepth(dL);
+    bool skyD = isSkyDepth(dD);
+    bool skyU = isSkyDepth(dU);
+
+    float zR = skyR ? pc.farPlane : linearizeDepth(dR);
+    float zL = skyL ? pc.farPlane : linearizeDepth(dL);
+    float zD = skyD ? pc.farPlane : linearizeDepth(dD);
+    float zU = skyU ? pc.farPlane : linearizeDepth(dU);
+
+    float dzR = zR - zC;
+    float dzL = zC - zL;
+    float dzD = zD - zC;
+    float dzU = zC - zU;
+
+    float denom = max(zC, 0.25);
+    float maxRelDz = max(max(abs(dzR), abs(dzL)), max(abs(dzD), abs(dzU))) / denom;
+    silhouetteConf = (skyR || skyL || skyD || skyU)
+        ? 0.0
+        : (1.0 - smoothstep(0.045, 0.14, maxRelDz));
+
+    float dzdx = (abs(dzR) < abs(dzL)) ? dzR : dzL;
+    float dzdy = (abs(dzD) < abs(dzU)) ? dzD : dzU;
+    float scale = max(zC * (3.5 / max(float(dSize.y), 360.0)), 1e-4);
     vec3 n = vec3(-dzdx, dzdy, scale);
     float l2 = dot(n, n);
     return (l2 > 1e-10) ? (n * inversesqrt(l2)) : vec3(0.0, 0.0, 1.0);
@@ -142,9 +168,23 @@ void main() {
     float contactAO = clamp(stats.g, 0.22, 1.0);
     float autoMask = (pc.useAutoMask != 0u) ? clamp(stats.b, 0.15, 1.0) : 1.0;
 
-    float rawDepth = textureLod(uDepthTex, uv, 0.0).r;
+    ivec2 dSize = textureSize(uDepthTex, 0);
+    ivec2 dMax = max(dSize - ivec2(1), ivec2(0));
+    ivec2 dCoord = clamp(ivec2(uv * vec2(dSize)), ivec2(0), dMax);
+    float rawDepth = fetchRawDepthAt(dCoord, dMax);
     bool sky = isSkyDepth(rawDepth);
     float zCenter = sky ? pc.farPlane : linearizeDepth(rawDepth);
+
+    // Account for DLSS 4.5 upscaling ratio (display res vs render-res depth)
+    float upscaleRatio = max(float(pc.width) / max(float(dSize.x), 1.0),
+                             float(pc.height) / max(float(dSize.y), 1.0));
+    float resConf = clamp(1.0 - (upscaleRatio - 1.0) * 1.25, 0.0, 1.0);
+    float detailResConf = clamp(1.0 - (upscaleRatio - 1.0) * 0.35, 0.55, 1.0);
+
+    // Wide spatially-smoothed geometry coverage (prevents sharp 1px depth silhouette cutouts over DoF/DH)
+    float horizonFade = sky ? 0.0 : (1.0 - smoothstep(pc.farPlane * 0.50, pc.farPlane * 0.94, zCenter));
+    float geomWeight = (pc.useAutoMask != 0u) ? clamp((stats.b - 0.20) / 0.80, 0.0, 1.0) : horizonFade;
+    float nearFieldFade = sky ? 0.0 : (1.0 - smoothstep(min(24.0, pc.farPlane * 0.12), min(72.0, pc.farPlane * 0.35), zCenter));
 
     // Style-specific neural relighting, AO, material relief, and color grading parameters
     // 0 = Default (Neural Relight), 1 = Natural (Organic GI), 2 = Cinematic (Filmic Grade)
@@ -208,12 +248,8 @@ void main() {
         float dL = abs(luminance(s) - centerLuma);
         maxDeltaLuma = max(maxDeltaLuma, dL);
 
-        vec2 suv = (vec2(sc) + 0.5) * invRes;
-        float sRawD = textureLod(uDepthTex, suv, 0.0).r;
-        float sZ = isSkyDepth(sRawD) ? pc.farPlane : linearizeDepth(sRawD);
-        float wZ = exp(-(abs(sZ - zCenter) / max(zCenter, 0.25)) * 12.0);
         float wL = exp(-(dL * dL) / (2.0 * lumaSigma * lumaSigma));
-        float w = wZ * wL * 0.65;
+        float w = wL * 0.65;
         baseAccum += s * w;
         baseWeight += w;
     }
@@ -225,12 +261,8 @@ void main() {
             float dL = abs(luminance(s) - centerLuma);
             maxDeltaLuma = max(maxDeltaLuma, dL);
 
-            vec2 suv = (vec2(sc) + 0.5) * invRes;
-            float sRawD = textureLod(uDepthTex, suv, 0.0).r;
-            float sZ = isSkyDepth(sRawD) ? pc.farPlane : linearizeDepth(sRawD);
-            float wZ = exp(-(abs(sZ - zCenter) / max(zCenter, 0.25)) * 12.0);
             float wL = exp(-(dL * dL) / (2.0 * lumaSigma * lumaSigma));
-            float w = wZ * wL * 0.40;
+            float w = wL * 0.40;
             baseAccum += s * w;
             baseWeight += w;
         }
@@ -238,6 +270,13 @@ void main() {
 
     vec3 localBase = baseAccum / max(baseWeight, 1e-4);
     vec3 detail = centerLin - localBase;
+
+    // Zero-extra-tap DoF blur confidence: smooth blurred color vs sharp depth silhouette
+    float wideDiff = abs(centerLuma - exp2(localLogLuma));
+    float wideContrastActive = smoothstep(0.03, 0.12, wideDiff);
+    float localSharpRatio = maxDeltaLuma / max(wideDiff, 1e-3);
+    float localDofBlur = wideContrastActive * (1.0 - smoothstep(0.10, 0.34, localSharpRatio));
+    float localFocusConf = 1.0 - localDofBlur;
 
     // 2. Wide-radius Neural Relighting + Contact AO + Bounced Shadow Fill
     float centerLog = log2(max(centerLuma, 1e-4));
@@ -253,36 +292,41 @@ void main() {
     float midContrast = clamp(centerLog - localLogLuma, -1.6, 1.6);
     toneGainLog += midContrast * filmicContrast * autoMask;
 
-    float hiProt = 1.0 - 0.55 * smoothstep(0.75, 1.85, centerLuma);
+    float hiProt = 1.0 - 0.65 * smoothstep(0.55, 1.50, centerLuma);
     float toneScale = exp2(clamp(toneGainLog * hiProt, -1.15, 1.15));
 
     // Crevice contact ambient occlusion (deepens block joints, foliage interiors, under overhangs)
-    float aoFactor = sky ? 1.0 : mix(1.0, contactAO, clamp(aoStrength * toneStrength, 0.0, 1.0));
+    float aoFactor = mix(1.0, contactAO, clamp(aoStrength * toneStrength * geomWeight, 0.0, 1.0));
     vec3 relitBase = localBase * toneScale * aoFactor;
 
     // 3. Depth-Normal Directional Material Lighting & Grazing Fresnel Specular Sheen
-    if (!sky && sheenStrength > 0.001) {
-        vec3 viewN = reconstructDepthNormal(uv, invRes, zCenter);
-        float ndotv = clamp(viewN.z, 0.0, 1.0);
-        float fresnel = pow(1.0 - ndotv, 3.0);
+    float normalConf = geomWeight * nearFieldFade * resConf * localFocusConf;
+    if (normalConf > 0.001 && sheenStrength > 0.001) {
+        float silhouetteConf = 1.0;
+        vec3 viewN = reconstructDepthNormal(dCoord, dMax, dSize, zCenter, silhouetteConf);
+        float effNormalConf = normalConf * silhouetteConf;
+        if (effNormalConf > 0.001) {
+            float ndotv = clamp(viewN.z, 0.0, 1.0);
+            float fresnel = pow(1.0 - ndotv, 3.0);
 
-        // Directional key-light relief (top-right key vs cool underside bounce)
-        vec3 keyDir = normalize(vec3(0.42, 0.78, 0.46));
-        float keyAlign = dot(viewN, keyDir);
-        float dirRelief = 1.0 + keyAlign * (0.14 * toneStrength);
-        relitBase *= clamp(dirRelief, 0.80, 1.24);
+            // Directional key-light relief (top-right key vs cool underside bounce)
+            vec3 keyDir = normalize(vec3(0.42, 0.78, 0.46));
+            float keyAlign = dot(viewN, keyDir);
+            float dirRelief = 1.0 + keyAlign * (0.14 * toneStrength * effNormalConf);
+            relitBase *= clamp(dirRelief, 0.80, 1.24);
 
-        // Grazing dielectric specular sheen weighted by local illumination & AO
-        float litMask = smoothstep(0.04, 0.55, centerLuma) * contactAO;
-        vec3 sheenCol = mix(vec3(1.0), highTint, 0.65);
-        relitBase += sheenCol * (fresnel * sheenStrength * litMask * autoMask * 0.28);
+            // Grazing dielectric specular sheen weighted by local illumination & AO
+            float litMask = smoothstep(0.04, 0.55, centerLuma) * contactAO;
+            vec3 sheenCol = mix(vec3(1.0), highTint, 0.65);
+            relitBase += sheenCol * (fresnel * sheenStrength * litMask * autoMask * effNormalConf * 0.28);
+        }
     }
 
-    // 4. Warm-highlight / cool-shadow split lighting tint (skips sky)
-    if (!sky) {
+    // 4. Warm-highlight / cool-shadow split lighting tint (smoothly attenuated near horizon/sky)
+    if (geomWeight > 0.001) {
         float tHi = smoothstep(0.06, 0.65, centerLuma);
         vec3 splitTint = mix(shadowTint, highTint, tHi);
-        relitBase *= mix(vec3(1.0), splitTint, clamp(0.70 * autoMask, 0.0, 1.0));
+        relitBase *= mix(vec3(1.0), splitTint, clamp(0.70 * autoMask * geomWeight, 0.0, 1.0));
     }
 
     // 5. Controlled micro-structure reconstruction (detail-only anti-ringing so relighting is NEVER clamped away!)
@@ -294,27 +338,26 @@ void main() {
             : clamp(pc.skinStructureStrength, 0.0, 2.0);
         structStrength *= mix(1.0, skinFactor, skinMask);
     }
-    if (sky) {
-        structStrength *= 0.08;
-    }
+    structStrength *= mix(0.08, 1.0, geomWeight) * detailResConf * mix(0.25, 1.0, localFocusConf);
     // Suppress structure boost on high-contrast silhouette edges so AA stays silky smooth
     float edgeDamp = 1.0 - 0.65 * smoothstep(0.18, 0.60, maxDeltaLuma);
     float detailBoost = structStrength * 0.55 * edgeDamp;
     vec3 detailAdded = clamp(detail * detailBoost, vec3(-0.08), vec3(0.08));
     vec3 filtered = max(relitBase + detail + detailAdded, vec3(0.0));
 
-    // 6. Subtle depth-based atmospheric perspective (adds depth separation on distant terrain)
-    if (!sky && hazeStrength > 0.001) {
+    // 6. Subtle depth-based atmospheric perspective (fades cleanly to 0 before DH horizon & sky)
+    if (geomWeight > 0.001 && hazeStrength > 0.001) {
         float distNorm = smoothstep(pc.farPlane * 0.18, pc.farPlane * 0.92, zCenter);
-        float hazeAmt = distNorm * hazeStrength * autoMask;
+        float dhHazeFade = 1.0 - smoothstep(pc.farPlane * 0.45, pc.farPlane * 0.85, zCenter);
+        float hazeAmt = distNorm * dhHazeFade * hazeStrength * autoMask * geomWeight;
         float envLuma = clamp(exp2(localLogLuma), 0.15, 1.25);
         filtered = mix(filtered, hazeColor * envLuma, clamp(hazeAmt, 0.0, 0.25));
     }
 
     // 7. Luma-preserving vibrance refinement + soft highlight shoulder
-    if (abs(satBoost - 1.0) > 1e-3 && !sky) {
+    if (abs(satBoost - 1.0) > 1e-3 && geomWeight > 0.001) {
         float fl = luminance(filtered);
-        filtered = max(mix(vec3(fl), filtered, mix(1.0, satBoost, autoMask)), vec3(0.0));
+        filtered = max(mix(vec3(fl), filtered, mix(1.0, satBoost, autoMask * geomWeight)), vec3(0.0));
     }
     if (pc.inputIsHdr == 0u) {
         filtered = softShoulder(filtered);

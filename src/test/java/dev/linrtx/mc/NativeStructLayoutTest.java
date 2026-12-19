@@ -19,7 +19,7 @@ class NativeStructLayoutTest {
         assertEquals(64L, LinRtxNative.INIT_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("logDir")));
         assertEquals(72L, LinRtxNative.INIT_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("neuralSearchDirs")));
 
-        assertEquals(664L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteSize());
+        assertEquals(672L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteSize());
         assertEquals(108L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("colorInTexGlId")));
         assertEquals(208L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("viewToClip")));
         assertEquals(400L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("prevClipToClip")));
@@ -32,8 +32,10 @@ class NativeStructLayoutTest {
         assertEquals(652L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopEnabled")));
         assertEquals(656L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopFrames")));
         assertEquals(660L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("autoStopSensitivity")));
+        assertEquals(664L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("optixBlendFactor")));
+        assertEquals(668L, LinRtxNative.FRAME_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("optixFlowTrustEnabled")));
 
-        assertEquals(536L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteSize());
+        assertEquals(544L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteSize());
         assertEquals(64L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("temporalBlend")));
         assertEquals(88L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("cameraNear")));
         assertEquals(96L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("rrMode")));
@@ -50,8 +52,10 @@ class NativeStructLayoutTest {
         assertEquals(524L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("flags")));
         assertEquals(528L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("materialTexGlId")));
         assertEquals(532L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("materialFormatGl")));
+        assertEquals(536L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("optixBlendFactor")));
+        assertEquals(540L, LinRtxNative.DENOISE_CONFIG_LAYOUT.byteOffset(PathElement.groupElement("optixFlowTrustEnabled")));
 
-        assertEquals(1368L, LinRtxNative.STATUS_LAYOUT.byteSize());
+        assertEquals(1440L, LinRtxNative.STATUS_LAYOUT.byteSize());
         assertEquals(64L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("gpuName")));
         assertEquals(640L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("lastErrorMsg")));
         assertEquals(896L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("dlssdSupported")));
@@ -64,6 +68,9 @@ class NativeStructLayoutTest {
         assertEquals(1356L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("staticStableFrames")));
         assertEquals(1360L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("lastSceneDelta")));
         assertEquals(1364L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("flashbackExportActive")));
+        assertEquals(1368L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("optixSupported")));
+        assertEquals(1372L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("optixActive")));
+        assertEquals(1376L, LinRtxNative.STATUS_LAYOUT.byteOffset(PathElement.groupElement("optixVersion")));
     }
 
     @Test

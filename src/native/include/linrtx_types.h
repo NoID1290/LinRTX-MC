@@ -53,9 +53,11 @@ typedef enum LinRtxPresentBackend {
 } LinRtxPresentBackend;
 
 typedef enum LinRtxDenoiseMode {
-    LINRTX_DENOISE_OFF = 0,          /* Disabled */
-    LINRTX_DENOISE_SVGF_ATROUS = 1,  /* Spatio-temporal variance-guided + 4-pass Atrous filter */
-    LINRTX_DENOISE_SVGF_FAST = 2     /* Fast temporal + 2-pass Atrous filter */
+    LINRTX_DENOISE_OFF = 0,            /* Disabled */
+    LINRTX_DENOISE_SVGF_ATROUS = 1,    /* Spatio-temporal variance-guided + 4-pass Atrous filter */
+    LINRTX_DENOISE_SVGF_FAST = 2,      /* Fast temporal + 2-pass Atrous filter */
+    LINRTX_DENOISE_OPTIX_TEMPORAL = 3, /* NVIDIA OptiX AI Temporal HDR + Flow + Guides */
+    LINRTX_DENOISE_OPTIX_HDR = 4       /* NVIDIA OptiX AI Single-Frame HDR (Zero Lag) */
 } LinRtxDenoiseMode;
 
 typedef enum LinRtxRrMode {
@@ -217,11 +219,16 @@ typedef struct LinRtxFrameConfig {
     uint32_t autoStopEnabled;            /* 1 = freeze accumulation when static picture detected (652) */
     uint32_t autoStopFrames;             /* 8 .. 256 static frames before freezing (656) */
     float autoStopSensitivity;           /* 0.008 .. 0.15 scene change wake-up sensitivity (660) */
+
+    /* NVIDIA OptiX AI Denoiser parameters (offset 664..672) */
+    float optixBlendFactor;              /* 0.0..1.0 (0.0 = 100% AI denoised, 1.0 = raw input) (664) */
+    uint32_t optixFlowTrustEnabled;      /* 1 = GPU depth/normal disocclusion flowTrustworthiness (668) */
 } LinRtxFrameConfig;
 
-#define LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE (1u << 0)
-#define LINRTX_FRAME_FLAG_CAMERA_STATIC        (1u << 1)
-#define LINRTX_FRAME_FLAG_FLASHBACK_EXPORT     (1u << 2)
+#define LINRTX_FRAME_FLAG_PRETONEMAP_RR_ACTIVE    (1u << 0)
+#define LINRTX_FRAME_FLAG_CAMERA_STATIC           (1u << 1)
+#define LINRTX_FRAME_FLAG_FLASHBACK_EXPORT        (1u << 2)
+#define LINRTX_FRAME_FLAG_PRETONEMAP_OPTIX_ACTIVE (1u << 3)
 
 /**
  * Standalone pre-tonemap HDR GPU denoiser / Ray Reconstruction invocation
@@ -285,6 +292,10 @@ typedef struct LinRtxDenoiseConfig {
     /* Optional packed LabPBR material texture (offset 528..536): .r=roughness, .g=F0/metal, .b=emit, .a=AO */
     uint32_t materialTexGlId;         /* (528) */
     uint32_t materialFormatGl;        /* (532) */
+
+    /* NVIDIA OptiX AI Denoiser parameters (offset 536..544) */
+    float optixBlendFactor;           /* 0.0..1.0 (0.0 = 100% AI denoised, 1.0 = raw input) (536) */
+    uint32_t optixFlowTrustEnabled;   /* 1 = GPU depth/normal disocclusion flowTrustworthiness (540) */
 } LinRtxDenoiseConfig;
 
 #define LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT (1u << 0)
@@ -339,6 +350,11 @@ typedef struct LinRtxStatus {
     uint32_t staticStableFrames;   /* offset 1356 */
     float lastSceneDelta;          /* offset 1360 */
     int32_t flashbackExportActive; /* offset 1364 */
+
+    /* NVIDIA OptiX AI Denoiser diagnostics (offset 1368..1440) */
+    int32_t optixSupported;        /* offset 1368 */
+    int32_t optixActive;           /* offset 1372 */
+    char optixVersion[64];         /* offset 1376..1440 */
 } LinRtxStatus;
 
 #ifdef __cplusplus

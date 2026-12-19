@@ -21,7 +21,7 @@ int main() {
     static_assert(offsetof(LinRtxInitConfig, logDir) == 64);
     static_assert(offsetof(LinRtxInitConfig, neuralSearchDirs) == 72);
 
-    static_assert(sizeof(LinRtxFrameConfig) == 664);
+    static_assert(sizeof(LinRtxFrameConfig) == 672);
     static_assert(offsetof(LinRtxFrameConfig, colorInTexGlId) == 108);
     static_assert(offsetof(LinRtxFrameConfig, viewToClip) == 208);
     static_assert(offsetof(LinRtxFrameConfig, prevClipToClip) == 400);
@@ -35,8 +35,10 @@ int main() {
     static_assert(offsetof(LinRtxFrameConfig, autoStopEnabled) == 652);
     static_assert(offsetof(LinRtxFrameConfig, autoStopFrames) == 656);
     static_assert(offsetof(LinRtxFrameConfig, autoStopSensitivity) == 660);
+    static_assert(offsetof(LinRtxFrameConfig, optixBlendFactor) == 664);
+    static_assert(offsetof(LinRtxFrameConfig, optixFlowTrustEnabled) == 668);
 
-    static_assert(sizeof(LinRtxDenoiseConfig) == 536);
+    static_assert(sizeof(LinRtxDenoiseConfig) == 544);
     static_assert(offsetof(LinRtxDenoiseConfig, rrMode) == 96);
     static_assert(offsetof(LinRtxDenoiseConfig, inputsTopLeftVk) == 108);
     static_assert(offsetof(LinRtxDenoiseConfig, f1AccumActive) == 112);
@@ -51,8 +53,10 @@ int main() {
     static_assert(offsetof(LinRtxDenoiseConfig, flags) == 524);
     static_assert(offsetof(LinRtxDenoiseConfig, materialTexGlId) == 528);
     static_assert(offsetof(LinRtxDenoiseConfig, materialFormatGl) == 532);
+    static_assert(offsetof(LinRtxDenoiseConfig, optixBlendFactor) == 536);
+    static_assert(offsetof(LinRtxDenoiseConfig, optixFlowTrustEnabled) == 540);
 
-    static_assert(sizeof(LinRtxStatus) == 1368);
+    static_assert(sizeof(LinRtxStatus) == 1440);
     static_assert(offsetof(LinRtxStatus, gpuName) == 64);
     static_assert(offsetof(LinRtxStatus, lastErrorMsg) == 640);
     static_assert(offsetof(LinRtxStatus, dlssdSupported) == 896);
@@ -66,6 +70,9 @@ int main() {
     static_assert(offsetof(LinRtxStatus, staticStableFrames) == 1356);
     static_assert(offsetof(LinRtxStatus, lastSceneDelta) == 1360);
     static_assert(offsetof(LinRtxStatus, flashbackExportActive) == 1364);
+    static_assert(offsetof(LinRtxStatus, optixSupported) == 1368);
+    static_assert(offsetof(LinRtxStatus, optixActive) == 1372);
+    static_assert(offsetof(LinRtxStatus, optixVersion) == 1376);
 
     std::printf("LinRtxInitConfig sizeof=%zu logDir_off=%zu\n",
                 sizeof(LinRtxInitConfig), offsetof(LinRtxInitConfig, logDir));

@@ -69,6 +69,9 @@ struct VkNgxContext {
     bool hasFloat8 = false;
     bool waitingOnGl = false;
     bool ownsNgxParams = false;
+    bool hasVkDeviceUuid = false;
+    std::array<uint8_t, 16> vkDeviceUuid{};
+    VkSemaphore pendingWaitSem = VK_NULL_HANDLE;
 
     uint32_t pciVendorId = 0;
     uint32_t pciDeviceId = 0;
@@ -123,6 +126,7 @@ struct VkNgxContext {
 
     // Pure Vulkan command buffer helpers (safe to invoke from LinRTX-NGX worker thread).
     bool beginCommands(bool waitGlSemaphore);
+    bool beginCommandsWithSemaphore(VkSemaphore waitSem);
     bool endAndSubmitCommands(bool signalGlSemaphore, bool waitCpuFence, bool* outSignaledGl = nullptr);
     void waitGpuIdleFence();
 
