@@ -1,0 +1,117 @@
+#version 460
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+const uint QFLAG_ALPHA_TEST = 1u << 0u;
+const uint QFLAG_OCEAN      = 1u << 6u;
+
+struct QuadGeom {
+    vec4 p0_e1x;
+    vec4 e1yz_e2xy;
+    vec4 e2z_e3;
+};
+
+struct QuadAttr {
+    uvec4 uvPacked;
+    uvec4 colorAndMeta;
+};
+
+layout(std430, binding = 0) readonly buffer QuadGeomSSBO {
+    QuadGeom quadGeom[];
+};
+
+layout(std430, binding = 1) readonly buffer QuadAttrSSBO {
+    QuadAttr quadAttr[];
+};
+
+// Vertex slot 4 * pc.maxQuads holds a NaN sentinel vertex so inactive primitives
+// are hardware-ignored cleanly when rebuilding Vulkan BLAS structures.
+layout(std430, binding = 2) writeonly buffer OutVertices {
+    vec4 outVerts[];
+};
+
+layout(std430, binding = 3) writeonly buffer OutIndicesOpaque {
+    uint idxOpaque[];
+};
+
+layout(std430, binding = 4) writeonly buffer OutIndicesAlpha {
+    uint idxAlpha[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint quadBase;
+    uint quadCount;
+    uint maxQuads;
+    uint totalSlots;
+} pc;
+
+void main() {
+    uint q = gl_GlobalInvocationID.x;
+    if (q >= pc.totalSlots || q >= pc.maxQuads) {
+        return;
+    }
+
+    const uint nanIdx = 4u * pc.maxQuads;
+    if (q == 0u) {
+        outVerts[nanIdx] = vec4(uintBitsToFloat(0x7FC00000u), 0.0, 0.0, 0.0);
+    }
+
+    uint iBase = 6u * q;
+    if (q >= pc.quadCount) {
+        for (uint k = 0u; k < 6u; ++k) {
+            idxOpaque[iBase + k] = nanIdx;
+            idxAlpha[iBase + k] = nanIdx;
+        }
+        return;
+    }
+
+    QuadGeom g = quadGeom[pc.quadBase + q];
+    vec3 p0 = g.p0_e1x.xyz;
+    vec3 e1 = vec3(g.p0_e1x.w, g.e1yz_e2xy.xy);
+    vec3 e2 = vec3(g.e1yz_e2xy.zw, g.e2z_e3.x);
+    vec3 e3 = g.e2z_e3.yzw;
+
+    uint vBase = 4u * q;
+    outVerts[vBase + 0u] = vec4(p0, 1.0);
+    outVerts[vBase + 1u] = vec4(p0 + e1, 1.0);
+    outVerts[vBase + 2u] = vec4(p0 + e2, 1.0);
+    outVerts[vBase + 3u] = vec4(p0 + e3, 1.0);
+
+    uint metaY = quadAttr[pc.quadBase + q].colorAndMeta.y;
+    uint flags = (metaY >> 8u) & 0xFFu;
+    bool isCandidate = (flags & (QFLAG_ALPHA_TEST | QFLAG_OCEAN)) != 0u;
+
+    uint t0 = vBase + 0u;
+    uint t1 = vBase + 1u;
+    uint t2 = vBase + 2u;
+    uint t3 = vBase + 3u;
+
+    if (isCandidate) {
+        idxOpaque[iBase + 0u] = nanIdx;
+        idxOpaque[iBase + 1u] = nanIdx;
+        idxOpaque[iBase + 2u] = nanIdx;
+        idxOpaque[iBase + 3u] = nanIdx;
+        idxOpaque[iBase + 4u] = nanIdx;
+        idxOpaque[iBase + 5u] = nanIdx;
+
+        idxAlpha[iBase + 0u] = t0;
+        idxAlpha[iBase + 1u] = t1;
+        idxAlpha[iBase + 2u] = t2;
+        idxAlpha[iBase + 3u] = t0;
+        idxAlpha[iBase + 4u] = t2;
+        idxAlpha[iBase + 5u] = t3;
+    } else {
+        idxOpaque[iBase + 0u] = t0;
+        idxOpaque[iBase + 1u] = t1;
+        idxOpaque[iBase + 2u] = t2;
+        idxOpaque[iBase + 3u] = t0;
+        idxOpaque[iBase + 4u] = t2;
+        idxOpaque[iBase + 5u] = t3;
+
+        idxAlpha[iBase + 0u] = nanIdx;
+        idxAlpha[iBase + 1u] = nanIdx;
+        idxAlpha[iBase + 2u] = nanIdx;
+        idxAlpha[iBase + 3u] = nanIdx;
+        idxAlpha[iBase + 4u] = nanIdx;
+        idxAlpha[iBase + 5u] = nanIdx;
+    }
+}

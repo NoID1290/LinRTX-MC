@@ -24,8 +24,8 @@ struct GuidePushConstants {
     float nearPlane;
     float farPlane;
     uint32_t hasMaterial;
-    uint32_t pad1;
-    uint32_t pad2;
+    uint32_t hasSpecGuide;
+    uint32_t enableRtReflGuides;
     float viewRow0[4];
     float viewRow1[4];
     float viewRow2[4];
@@ -50,9 +50,19 @@ bool PreTonemapHelper::ensureInit(VkNgxContext& ctx, std::string& outError) {
     if (initialized_) {
         return true;
     }
-    if (!guideCompletePass_.initMulti(ctx.device, kGuideCompleteSpv, sizeof(kGuideCompleteSpv),
-                                      5, 4, sizeof(GuidePushConstants))) {
+    if (!guideCompletePass_.initEx(ctx.device, kGuideCompleteSpv, sizeof(kGuideCompleteSpv),
+                                    7u, 6u, 1u, sizeof(GuidePushConstants))) {
         outError = "Failed to initialize guide_complete compute pass";
+        return false;
+    }
+    if (!ctx.createSharedBuffer(
+            guideCamBuf_,
+            128u,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            false)) {
+        guideCompletePass_.destroy(ctx.device);
+        outError = "Failed to create guide camera SSBO";
         return false;
     }
     if (!resolvePass_.initMulti(ctx.device, kPreTonemapResolveSpv, sizeof(kPreTonemapResolveSpv),
@@ -75,6 +85,9 @@ void PreTonemapHelper::destroy(VkNgxContext& ctx) {
     ctx.destroySharedTexture(texGuideSpec_);
     ctx.destroySharedTexture(texGuideNorm_);
     ctx.destroySharedTexture(texGuideRough_);
+    ctx.destroySharedTexture(texGuideSpecHitDist_);
+    ctx.destroySharedTexture(texGuideSpecMvec_);
+    ctx.destroySharedBuffer(guideCamBuf_);
     ctx.destroySharedTexture(fallbackDummy_);
     initialized_ = false;
 }
@@ -152,19 +165,27 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
                                       uint32_t h,
                                       SharedTexture& colorIn,
                                       SharedTexture& depthIn,
+                                      SharedTexture* mvecIn,
                                       SharedTexture* explicitAlbedo,
                                       SharedTexture* explicitNormals,
                                       SharedTexture* explicitMaterial,
+                                      SharedTexture* explicitSpecGuide,
+                                      bool enableRtReflGuides,
                                       bool normalsAreWorld,
                                       bool normalsPacked01,
                                       bool reverseZ,
                                       float nearPlane,
                                       float farPlane,
                                       const float worldToView[16],
+                                      const float clipToViewVk[16],
+                                      const float viewToClipVk[16],
+                                      const float clipToPrevClipVk[16],
                                       SharedTexture*& outAlb,
                                       SharedTexture*& outSpec,
                                       SharedTexture*& outNorm,
                                       SharedTexture*& outRough,
+                                      SharedTexture*& outSpecHitDist,
+                                      SharedTexture*& outSpecMvec,
                                       std::string& outError) {
     if (!ensureInit(ctx, outError)) {
         return false;
@@ -173,7 +194,9 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
         !ensureInternalTex(ctx, texGuideAlb_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, kInternalImageUsage) ||
         !ensureInternalTex(ctx, texGuideSpec_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, kInternalImageUsage) ||
         !ensureInternalTex(ctx, texGuideNorm_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, kInternalImageUsage) ||
-        !ensureInternalTex(ctx, texGuideRough_, w, h, VK_FORMAT_R16_SFLOAT, kInternalImageUsage)) {
+        !ensureInternalTex(ctx, texGuideRough_, w, h, VK_FORMAT_R16_SFLOAT, kInternalImageUsage) ||
+        !ensureInternalTex(ctx, texGuideSpecHitDist_, w, h, VK_FORMAT_R16_SFLOAT, kInternalImageUsage) ||
+        !ensureInternalTex(ctx, texGuideSpecMvec_, w, h, VK_FORMAT_R16G16_SFLOAT, kInternalImageUsage)) {
         outError = "Failed to allocate completed guide textures";
         return false;
     }
@@ -184,6 +207,11 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
     ctx.cmdBarrier(cmd, depthIn, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    if (mvecIn && mvecIn->valid()) {
+        ctx.cmdBarrier(cmd, *mvecIn, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
     if (explicitAlbedo && explicitAlbedo->valid()) {
         ctx.cmdBarrier(cmd, *explicitAlbedo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -199,12 +227,47 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
+    if (explicitSpecGuide && explicitSpecGuide->valid()) {
+        ctx.cmdBarrier(cmd, *explicitSpecGuide, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
 
-    SharedTexture* outs[4] = {&texGuideAlb_, &texGuideSpec_, &texGuideNorm_, &texGuideRough_};
+    SharedTexture* outs[6] = {
+        &texGuideAlb_, &texGuideSpec_, &texGuideNorm_, &texGuideRough_,
+        &texGuideSpecHitDist_, &texGuideSpecMvec_
+    };
     for (SharedTexture* t : outs) {
         ctx.cmdBarrier(cmd, *t, VK_IMAGE_LAYOUT_GENERAL,
                        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
+
+    float identityMat[16] = {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    };
+    float viewToPrevClipVk[16]{};
+    if (clipToPrevClipVk && viewToClipVk) {
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                viewToPrevClipVk[c * 4 + r] =
+                    clipToPrevClipVk[0 * 4 + r] * viewToClipVk[c * 4 + 0] +
+                    clipToPrevClipVk[1 * 4 + r] * viewToClipVk[c * 4 + 1] +
+                    clipToPrevClipVk[2 * 4 + r] * viewToClipVk[c * 4 + 2] +
+                    clipToPrevClipVk[3 * 4 + r] * viewToClipVk[c * 4 + 3];
+            }
+        }
+    } else {
+        std::memcpy(viewToPrevClipVk, identityMat, sizeof(viewToPrevClipVk));
+    }
+
+    if (guideCamBuf_.mappedPtr) {
+        auto* dst = static_cast<float*>(guideCamBuf_.mappedPtr);
+        std::memcpy(dst, clipToViewVk ? clipToViewVk : identityMat, sizeof(float) * 16);
+        std::memcpy(dst + 16, viewToPrevClipVk, sizeof(float) * 16);
     }
 
     GuidePushConstants pc{};
@@ -213,6 +276,8 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
     pc.hasAlbedo = (explicitAlbedo && explicitAlbedo->valid()) ? 1u : 0u;
     pc.hasNormals = (explicitNormals && explicitNormals->valid()) ? 1u : 0u;
     pc.hasMaterial = (explicitMaterial && explicitMaterial->valid()) ? 1u : 0u;
+    pc.hasSpecGuide = (explicitSpecGuide && explicitSpecGuide->valid()) ? 1u : 0u;
+    pc.enableRtReflGuides = enableRtReflGuides ? 1u : 0u;
     pc.normalsAreWorld = normalsAreWorld ? 1u : 0u;
     pc.normalsPacked01 = normalsPacked01 ? 1u : 0u;
     pc.reverseZ = reverseZ ? 1u : 0u;
@@ -229,22 +294,28 @@ bool PreTonemapHelper::completeGuides(VkNgxContext& ctx,
         pc.viewRow2[2] = 1.0f;
     }
 
-    const SharedTexture* samplers[5] = {
+    const SharedTexture* samplers[7] = {
         &colorIn,
         &depthIn,
         pc.hasAlbedo ? explicitAlbedo : &fallbackDummy_,
         pc.hasNormals ? explicitNormals : &fallbackDummy_,
-        pc.hasMaterial ? explicitMaterial : &fallbackDummy_
+        pc.hasMaterial ? explicitMaterial : &fallbackDummy_,
+        (mvecIn && mvecIn->valid()) ? mvecIn : &fallbackDummy_,
+        pc.hasSpecGuide ? explicitSpecGuide : &fallbackDummy_
     };
-    const SharedTexture* storages[4] = {
-        &texGuideAlb_, &texGuideSpec_, &texGuideNorm_, &texGuideRough_
+    const SharedTexture* storages[6] = {
+        &texGuideAlb_, &texGuideSpec_, &texGuideNorm_, &texGuideRough_,
+        &texGuideSpecHitDist_, &texGuideSpecMvec_
     };
-    guideCompletePass_.dispatchMulti(cmd, ctx.device, samplers, 5, storages, 4, w, h, &pc, sizeof(pc));
+    guideCompletePass_.dispatchEx(cmd, ctx.device, samplers, 7u, storages, 6u,
+                                  &guideCamBuf_.buffer, 1u, w, h, &pc, sizeof(pc));
 
     outAlb = &texGuideAlb_;
     outSpec = &texGuideSpec_;
     outNorm = &texGuideNorm_;
     outRough = &texGuideRough_;
+    outSpecHitDist = &texGuideSpecHitDist_;
+    outSpecMvec = &texGuideSpecMvec_;
     return true;
 }
 

@@ -50,6 +50,8 @@ set(STATIC_DETECT_HEADER "${GEN_SHADER_DIR}/static_detect_spv.h")
 set(LIGHT_CHANGE_HEADER "${GEN_SHADER_DIR}/light_change_spv.h")
 set(OPTIX_PREP_HEADER "${GEN_SHADER_DIR}/optix_prep_spv.h")
 set(OPTIX_UNPACK_HEADER "${GEN_SHADER_DIR}/optix_unpack_spv.h")
+set(QUAD_TO_TRI_HEADER "${GEN_SHADER_DIR}/quad_to_tri_spv.h")
+set(RT_REFLECTIONS_HEADER "${GEN_SHADER_DIR}/rt_reflections_spv.h")
 
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rtx_hdr.comp" "kRtxHdrSpv" "${RTX_HDR_HEADER}")
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/cas_sharpen.comp" "kCasSharpenSpv" "${CAS_SHARPEN_HEADER}")
@@ -65,6 +67,8 @@ compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/static_detect.comp" "kS
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/light_change.comp" "kLightChangeSpv" "${LIGHT_CHANGE_HEADER}")
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/optix_prep.comp" "kOptixPrepSpv" "${OPTIX_PREP_HEADER}")
 compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/optix_unpack.comp" "kOptixUnpackSpv" "${OPTIX_UNPACK_HEADER}")
+compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/quad_to_tri.comp" "kQuadToTriSpv" "${QUAD_TO_TRI_HEADER}")
+compile_comp_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt_reflections.comp" "kRtReflectionsSpv" "${RT_REFLECTIONS_HEADER}")
 
 add_library(linrtx SHARED
     src/gl_dispatch.cpp
@@ -75,6 +79,7 @@ add_library(linrtx SHARED
     src/pre_tonemap_helper.cpp
     src/static_autostop.cpp
     src/light_change_detector.cpp
+    src/rt_reflections.cpp
     src/dlss_sr.cpp
     src/dlss_rr.cpp
     src/dlss_fg.cpp
@@ -96,6 +101,8 @@ add_library(linrtx SHARED
     "${LIGHT_CHANGE_HEADER}"
     "${OPTIX_PREP_HEADER}"
     "${OPTIX_UNPACK_HEADER}"
+    "${QUAD_TO_TRI_HEADER}"
+    "${RT_REFLECTIONS_HEADER}"
 )
 
 target_include_directories(linrtx PRIVATE
@@ -147,3 +154,10 @@ target_include_directories(test_optix_denoiser PRIVATE
 )
 target_link_libraries(test_optix_denoiser PRIVATE linrtx Vulkan::Vulkan ${CMAKE_DL_LIBS})
 add_test(NAME test_optix_denoiser COMMAND test_optix_denoiser)
+
+add_executable(test_rt_reflections tests/test_rt_reflections.cpp)
+target_include_directories(test_rt_reflections PRIVATE
+    $<TARGET_PROPERTY:linrtx,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(test_rt_reflections PRIVATE linrtx Vulkan::Vulkan ${CMAKE_DL_LIBS})
+add_test(NAME test_rt_reflections COMMAND test_rt_reflections)

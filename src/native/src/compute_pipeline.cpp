@@ -230,7 +230,30 @@ void ComputePass::dispatchEx(VkCommandBuffer cmd,
                              uint32_t height,
                              const void* pushConstants,
                              uint32_t pushConstantSize) {
-    if (!valid() || width == 0 || height == 0 ||
+    if (width == 0 || height == 0) {
+        return;
+    }
+    const uint32_t groupsX = (width + 15u) / 16u;
+    const uint32_t groupsY = (height + 15u) / 16u;
+    dispatchGroupsEx(cmd, device, samplers, samplerCount, storageImages, storageImageCount,
+                     storageBuffers, storageBufferCount, groupsX, groupsY, 1u,
+                     pushConstants, pushConstantSize);
+}
+
+void ComputePass::dispatchGroupsEx(VkCommandBuffer cmd,
+                                   VkDevice device,
+                                   const SharedTexture* const* samplers,
+                                   uint32_t samplerCount,
+                                   const SharedTexture* const* storageImages,
+                                   uint32_t storageImageCount,
+                                   const VkBuffer* storageBuffers,
+                                   uint32_t storageBufferCount,
+                                   uint32_t groupsX,
+                                   uint32_t groupsY,
+                                   uint32_t groupsZ,
+                                   const void* pushConstants,
+                                   uint32_t pushConstantSize) {
+    if (!valid() || groupsX == 0 || groupsY == 0 || groupsZ == 0 ||
         samplerCount != samplerCount_ || storageImageCount != storageCount_ ||
         storageBufferCount != bufferCount_) {
         return;
@@ -295,9 +318,7 @@ void ComputePass::dispatchEx(VkCommandBuffer cmd,
     if (pushConstants && pushConstantSize > 0) {
         vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushConstantSize, pushConstants);
     }
-    const uint32_t groupsX = (width + 15u) / 16u;
-    const uint32_t groupsY = (height + 15u) / 16u;
-    vkCmdDispatch(cmd, groupsX, groupsY, 1);
+    vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
 }
 
 } // namespace linrtx

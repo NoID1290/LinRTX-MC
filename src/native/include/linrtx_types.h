@@ -296,7 +296,52 @@ typedef struct LinRtxDenoiseConfig {
     /* NVIDIA OptiX AI Denoiser parameters (offset 536..544) */
     float optixBlendFactor;           /* 0.0..1.0 (0.0 = 100% AI denoised, 1.0 = raw input) (536) */
     uint32_t optixFlowTrustEnabled;   /* 1 = GPU depth/normal disocclusion flowTrustworthiness (540) */
+
+    /* Hardware RT reflection guide inputs for DLSS-RR (offset 544..560) */
+    uint32_t specGuideTexGlId;        /* Optional colortex12: .rgb=reflected albedo, .a=specHitDist (544) */
+    uint32_t specGuideFormatGl;       /* GL internal format of specGuideTexGlId (548) */
+    uint32_t enableRtReflGuides;      /* 1 = upgrade SpecularAlbedo + bind SpecularHitDistance & SpecularMvec (552) */
+    uint32_t _padRtGuide;             /* Align struct to 16 bytes (total 560) (556) */
 } LinRtxDenoiseConfig;
+
+#define LINRTX_RT_FLAG_ENABLED         (1u << 0)
+#define LINRTX_RT_FLAG_DIRECT_SHADER   (1u << 1)
+
+/* Configuration for Vulkan hardware ray-traced reflection pass (104 bytes) */
+typedef struct LinRtxRtReflectionConfig {
+    uint32_t width;                   /* Render width in pixels (0) */
+    uint32_t height;                  /* Render height in pixels (4) */
+    uint32_t frameIndex;              /* Monotonic frame index (8) */
+    uint32_t flags;                   /* LINRTX_RT_FLAG_* bitmask (12) */
+
+    uint32_t controlSsboGlId;         /* GL SSBO id for ControlSSBO (binding 0, 1024B) (16) */
+    uint32_t quadGeomSsboGlId;        /* GL SSBO id for QuadGeomSSBO (binding 1) (20) */
+    uint32_t quadAttrSsboGlId;        /* GL SSBO id for QuadAttrSSBO (binding 2) (24) */
+    uint32_t blockAtlasTexGlId;       /* GL texture id for Minecraft block atlas (28) */
+
+    uint32_t depthTexGlId;            /* GL depthtex0 texture id (32) */
+    uint32_t normalTexGlId;           /* GL colortex7 texture id (world normal + surfaceFlag) (36) */
+    uint32_t materialTexGlId;         /* GL colortex2 texture id (rough, f0, emit, ao) (40) */
+    uint32_t albedoTexGlId;           /* GL colortex8 texture id (linear albedo) (44) */
+
+    uint32_t outHitDirTexGlId;        /* GL colortex12 RGBA32F output: (R.xyz, hitT) (48) */
+    uint32_t outHitDataTexGlId;       /* GL colortex13 RGBA32F output: (float(slot), bary.xy, triFront) (52) */
+
+    uint32_t depthFormatGl;           /* GL internal format of depthTexGlId (56) */
+    uint32_t normalFormatGl;          /* GL internal format of normalTexGlId (60) */
+    uint32_t materialFormatGl;        /* GL internal format of materialTexGlId (64) */
+    uint32_t albedoFormatGl;          /* GL internal format of albedoTexGlId (68) */
+    uint32_t outHitDirFormatGl;       /* GL internal format of outHitDirTexGlId (72) */
+    uint32_t outHitDataFormatGl;      /* GL internal format of outHitDataTexGlId (76) */
+    uint32_t blockAtlasFormatGl;      /* GL internal format of blockAtlasTexGlId (0 = RGBA8) (80) */
+
+    uint32_t controlSsboBytes;        /* Byte size of ControlSSBO (84) */
+    uint32_t quadGeomSsboBytes;       /* Byte size of QuadGeomSSBO (88) */
+    uint32_t quadAttrSsboBytes;       /* Byte size of QuadAttrSSBO (92) */
+
+    float roughnessCutoff;            /* Optional override if > 0; else shader SSBO threshold (96) */
+    float maxDistance;                /* Optional override if > 0; else shader SSBO max dist (100) */
+} LinRtxRtReflectionConfig;
 
 #define LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT (1u << 0)
 
@@ -355,6 +400,13 @@ typedef struct LinRtxStatus {
     int32_t optixSupported;        /* offset 1368 */
     int32_t optixActive;           /* offset 1372 */
     char optixVersion[64];         /* offset 1376..1440 */
+
+    /* Vulkan Hardware Ray-Traced Reflection diagnostics (offset 1440..1520) */
+    int32_t rtRayQuerySupported;   /* offset 1440 */
+    int32_t rtReflActive;          /* offset 1444 */
+    int32_t rtStaticQuadCount;     /* offset 1448 */
+    int32_t rtDynamicQuadCount;    /* offset 1452 */
+    char rtStatusDetail[64];       /* offset 1456..1520 */
 } LinRtxStatus;
 
 #ifdef __cplusplus

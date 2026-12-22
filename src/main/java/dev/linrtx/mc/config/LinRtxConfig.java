@@ -34,6 +34,8 @@ public final class LinRtxConfig {
     public RrPreset rrPreset = RrPreset.DEFAULT;
     public GbufferGuideMode gbufferGuideMode = GbufferGuideMode.AUTO;
     public boolean preTonemapIrisDenoise = true;
+    public boolean rtReflections = true;
+    public boolean rtReflectionGuides = true;
     public float denoiseTemporalBlend = 0.88f;
     public float denoiseStrength = 1.0f;
     public float denoiseNoiseThreshold = 0.0f;

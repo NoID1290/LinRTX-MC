@@ -212,6 +212,8 @@ bool DlssRrEngine::evaluate(VkNgxContext& ctx,
                             SharedTexture* explicitSpecularAlbedo,
                             SharedTexture* explicitNormals,
                             SharedTexture* explicitRoughness,
+                            SharedTexture* explicitSpecularHitDist,
+                            SharedTexture* explicitSpecularMvec,
                             SharedTexture& colorOut,
                             int32_t& outActivePreset,
                             std::string& outError,
@@ -419,6 +421,17 @@ bool DlssRrEngine::evaluate(VkNgxContext& ctx,
     NVSDK_NGX_Resource_VK resSpec = VkNgxContext::makeNgxResource(*usedSpecular, false);
     NVSDK_NGX_Resource_VK resNormals = VkNgxContext::makeNgxResource(*usedNormals, false);
     NVSDK_NGX_Resource_VK resRoughness = VkNgxContext::makeNgxResource(*usedRoughness, false);
+    NVSDK_NGX_Resource_VK resSpecHitDist{};
+    NVSDK_NGX_Resource_VK resSpecMvec{};
+    const bool bindExtGuides = !disableExtendedGuides_ &&
+                               (explicitSpecularHitDist && explicitSpecularHitDist->valid()) &&
+                               (explicitSpecularMvec && explicitSpecularMvec->valid());
+    if (bindExtGuides) {
+        barrierReadOnly(ctx, cmd, *explicitSpecularHitDist);
+        barrierReadOnly(ctx, cmd, *explicitSpecularMvec);
+        resSpecHitDist = VkNgxContext::makeNgxResource(*explicitSpecularHitDist, false);
+        resSpecMvec = VkNgxContext::makeNgxResource(*explicitSpecularMvec, false);
+    }
     NVSDK_NGX_Resource_VK resOut = VkNgxContext::makeNgxResource(*rrColorOut, true);
 
     static float kIdentityMat[16] = {
@@ -451,8 +464,22 @@ bool DlssRrEngine::evaluate(VkNgxContext& ctx,
     evalParams.InPreExposure = 1.0f;
     evalParams.InExposureScale = 1.0f;
     evalParams.InFrameTimeDeltaInMsec = (frame.frameTimeMs > 0.0f) ? frame.frameTimeMs : 16.666f;
+    if (bindExtGuides) {
+        evalParams.pInSpecularHitDistance = &resSpecHitDist;
+        evalParams.pInRayTracingHitDistance = &resSpecHitDist;
+        evalParams.pInMotionVectorsReflections = &resSpecMvec;
+    }
 
     NVSDK_NGX_Result evalRes = NGX_VULKAN_EVALUATE_DLSSD_EXT(cmd, handle_, params_, &evalParams);
+    if (NVSDK_NGX_FAILED(evalRes) && bindExtGuides) {
+        logNative("dlssRr: extended specular guides rejected (res=0x%08x); falling back to core guides",
+                  static_cast<unsigned>(evalRes));
+        disableExtendedGuides_ = true;
+        evalParams.pInSpecularHitDistance = nullptr;
+        evalParams.pInRayTracingHitDistance = nullptr;
+        evalParams.pInMotionVectorsReflections = nullptr;
+        evalRes = NGX_VULKAN_EVALUATE_DLSSD_EXT(cmd, handle_, params_, &evalParams);
+    }
     if (NVSDK_NGX_FAILED(evalRes)) {
         if (errLogCount_ < 8) {
             ++errLogCount_;
@@ -475,8 +502,9 @@ bool DlssRrEngine::evaluate(VkNgxContext& ctx,
 
     if (!loggedFirstEval_) {
         loggedFirstEval_ = true;
-        logNative("dlssRr: first evaluate succeeded res=0x%08x preset=0x%x (guides: explicitAlb=%d explicitNorm=%d)",
-                  static_cast<unsigned>(evalRes), presetVal, hasExpAlbedo ? 1 : 0, hasExpNormals ? 1 : 0);
+        logNative("dlssRr: first evaluate succeeded res=0x%08x preset=0x%x (guides: explicitAlb=%d explicitNorm=%d extSpec=%d)",
+                  static_cast<unsigned>(evalRes), presetVal, hasExpAlbedo ? 1 : 0, hasExpNormals ? 1 : 0,
+                  bindExtGuides && !disableExtendedGuides_ ? 1 : 0);
     }
 
     outActivePreset = static_cast<int32_t>(presetVal);

@@ -496,6 +496,10 @@ public final class LinRtxPipeline {
             restorePreTonemapBackupIfPending();
             return;
         }
+        if ("composite17".equals(passName)) {
+            handleIrisRtReflections(renderTargets);
+            return;
+        }
         if (!"composite19".equals(passName)) {
             return;
         }
@@ -568,6 +572,24 @@ public final class LinRtxPipeline {
                 int normFmt = 0;
                 int matTexId = 0;
                 int matFmt = 0;
+                int specGuideTexId = 0;
+                int specGuideFmt = 0;
+
+                IrisCompat.TargetInfo c12 = IrisCompat.inspectRenderTarget(renderTargets, 12);
+                boolean hasSpecGuide = cfg.rtReflectionGuides && c12.valid()
+                    && c12.width() == cw && c12.height() == ch
+                    && isSupportedPreTonemapFmt(c12.internalGlFormat());
+                if (hasSpecGuide) {
+                    if (useTopLeftVk) {
+                        targets.ensureSpecGuideTex(cw, ch, c12.internalGlFormat());
+                        quadPass.copyToTexture(c12.mainTexGlId(), targets.specGuideTex(), cw, ch, true, false);
+                        quadPass.memoryBarrierAll();
+                        specGuideTexId = targets.specGuideTex();
+                    } else {
+                        specGuideTexId = c12.mainTexGlId();
+                    }
+                    specGuideFmt = c12.internalGlFormat();
+                }
 
                 if (useTopLeftVk) {
                     targets.ensureRenderTextures(cw, ch, GL30.GL_RGBA16F);
@@ -628,6 +650,7 @@ public final class LinRtxPipeline {
                 MemorySegment dseg = populatePreTonemapSegment(
                     cfg, c5.mainTexGlId(), cw, ch, cfmt,
                     albTexId, albFmt, normTexId, normFmt, matTexId, matFmt,
+                    specGuideTexId, specGuideFmt, cfg.rtReflectionGuides,
                     useTopLeftVk, wantPreRr, jx, jy
                 );
 
@@ -656,6 +679,104 @@ public final class LinRtxPipeline {
     private boolean wasFlashbackExporting = false;
     private boolean activeFlashbackExport = false;
 
+    private int rtFrameCounter = 0;
+    private boolean rtReflDispatchedPrev = false;
+    private String lastRtDiagState = "";
+
+    private void handleIrisRtReflections(Object renderTargets) {
+        LinRtxConfig cfg = LinRtxConfig.get();
+        if (!nativeReady || !statusSnapshot.rtRayQuerySupported()) {
+            return;
+        }
+        if (!cfg.rtReflections && !rtReflDispatchedPrev) {
+            return;
+        }
+        IrisCompat.SsboInfo ssbo0 = IrisCompat.inspectSsbo(0);
+        IrisCompat.SsboInfo ssbo1 = IrisCompat.inspectSsbo(1);
+        IrisCompat.SsboInfo ssbo2 = IrisCompat.inspectSsbo(2);
+        IrisCompat.TargetInfo c2 = IrisCompat.inspectRenderTarget(renderTargets, 2);
+        IrisCompat.TargetInfo c7 = IrisCompat.inspectRenderTarget(renderTargets, 7);
+        IrisCompat.TargetInfo c8 = IrisCompat.inspectRenderTarget(renderTargets, 8);
+        IrisCompat.TargetInfo c12 = IrisCompat.inspectRenderTarget(renderTargets, 12);
+        IrisCompat.TargetInfo c13 = IrisCompat.inspectRenderTarget(renderTargets, 13);
+        int irisDepthGl = IrisCompat.resolveRenderTargetsDepthGlId(renderTargets);
+        int atlasGl = IrisCompat.resolveBlockAtlasGlId();
+        if (!ssbo0.valid() || !ssbo1.valid() || !ssbo2.valid()
+                || !c2.valid() || !c7.valid() || !c8.valid()
+                || !c12.valid() || !c13.valid()
+                || irisDepthGl <= 0 || atlasGl <= 0) {
+            String msg = "skip s0=" + ssbo0.valid() + " s1=" + ssbo1.valid() + " s2=" + ssbo2.valid()
+                + " c2=" + c2.valid() + " c7=" + c7.valid() + " c8=" + c8.valid()
+                + " c12=" + c12.valid() + " c13=" + c13.valid()
+                + " depth=" + irisDepthGl + " atlas=" + atlasGl;
+            if (!msg.equals(lastRtDiagState)) {
+                lastRtDiagState = msg;
+                LOGGER.info("RT reflections precheck: {}", msg);
+            }
+            return;
+        }
+
+        int w = c12.width();
+        int h = c12.height();
+        if (c7.width() != w || c7.height() != h || c2.width() != w || c2.height() != h) {
+            String msg = "dimMismatch c12=" + w + "x" + h + " c7=" + c7.width() + "x" + c7.height() + " c2=" + c2.width() + "x" + c2.height();
+            if (!msg.equals(lastRtDiagState)) {
+                lastRtDiagState = msg;
+                LOGGER.info("RT reflections precheck: {}", msg);
+            }
+            return;
+        }
+
+        targets.ensureRtDepthTex(w, h);
+        quadPass.memoryBarrierAll();
+        quadPass.copyToTexture(irisDepthGl, targets.rtDepthTex(), w, h, false, false);
+        quadPass.memoryBarrierAll();
+
+        MemorySegment rseg = LinRtxNative.scratchRtReflConfig();
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 0, w);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 4, h);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 8, ++rtFrameCounter);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 12,
+            cfg.rtReflections ? LinRtxNative.LINRTX_RT_FLAG_ENABLED : 0);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 16, ssbo0.glId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 20, ssbo1.glId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 24, ssbo2.glId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 28, atlasGl);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 32, targets.rtDepthTex());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 36, c7.mainTexGlId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 40, c2.mainTexGlId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 44, c8.mainTexGlId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 48, c12.mainTexGlId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 52, c13.mainTexGlId());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 56, GL30.GL_R32F);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 60, normalizeGuideNormalsFmt(c7.internalGlFormat()));
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 64, normalizeGuideNormalsFmt(c2.internalGlFormat()));
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 68, normalizeGuideColorFmt(c8.internalGlFormat()));
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 72, c12.internalGlFormat());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 76, c13.internalGlFormat());
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 80, 0);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 84, (int) Math.min(Integer.MAX_VALUE, ssbo0.sizeBytes()));
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 88, (int) Math.min(Integer.MAX_VALUE, ssbo1.sizeBytes()));
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 92, (int) Math.min(Integer.MAX_VALUE, ssbo2.sizeBytes()));
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 96, 0.0f);
+        rseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 100, 0.0f);
+
+        int rtRc = LinRtxNative.traceRtReflections(rseg);
+        if (rtRc == 0) {
+            quadPass.memoryBarrierAll();
+            statusSnapshot = LinRtxNative.getStatus();
+        }
+        String state = "rc=" + rtRc + " active=" + statusSnapshot.rtReflActive()
+            + " c12=" + c12.mainTexGlId() + "/" + c12.altTexGlId()
+            + " c13=" + c13.mainTexGlId() + "/" + c13.altTexGlId()
+            + " ssbo=" + ssbo0.glId() + "/" + ssbo1.glId() + "/" + ssbo2.glId();
+        if (!state.equals(lastRtDiagState)) {
+            lastRtDiagState = state;
+            LOGGER.info("RT reflections state: {}", state);
+        }
+        rtReflDispatchedPrev = cfg.rtReflections && (rtRc == 0);
+    }
+
     private MemorySegment populatePreTonemapSegment(
         LinRtxConfig cfg,
         int outColortex5GlId,
@@ -668,6 +789,9 @@ public final class LinRtxPipeline {
         int normFmt,
         int matTexId,
         int matFmt,
+        int specGuideTexId,
+        int specGuideFmt,
+        boolean enableRtReflGuides,
         boolean useTopLeftVk,
         boolean wantPreRr,
         float jx,
@@ -736,6 +860,10 @@ public final class LinRtxPipeline {
         dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 532, matFmt);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 536, cfg.optixBlendFactor);
         dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 540, cfg.optixFlowTrust ? 1 : 0);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 544, specGuideTexId);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 548, specGuideFmt);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 552, enableRtReflGuides ? 1 : 0);
+        dseg.set(java.lang.foreign.ValueLayout.JAVA_INT, 556, 0);
         return dseg;
     }
 

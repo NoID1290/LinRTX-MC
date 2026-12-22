@@ -125,8 +125,10 @@ public final class LinRtxNative {
     public static final int LINRTX_FRAME_FLAG_FLASHBACK_EXPORT        = 1 << 2;
     public static final int LINRTX_FRAME_FLAG_PRETONEMAP_OPTIX_ACTIVE = 1 << 3;
     public static final int LINRTX_DENOISE_FLAG_FLASHBACK_EXPORT      = 1 << 0;
+    public static final int LINRTX_RT_FLAG_ENABLED                    = 1 << 0;
+    public static final int LINRTX_RT_FLAG_DIRECT_SHADER              = 1 << 1;
 
-    // LinRtxDenoiseConfig (544 bytes)
+    // LinRtxDenoiseConfig (560 bytes)
     public static final StructLayout DENOISE_CONFIG_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("width"),                 // 4
@@ -180,10 +182,44 @@ public final class LinRtxNative {
         ValueLayout.JAVA_INT.withName("materialTexGlId"),       // 528
         ValueLayout.JAVA_INT.withName("materialFormatGl"),      // 532
         ValueLayout.JAVA_FLOAT.withName("optixBlendFactor"),    // 536
-        ValueLayout.JAVA_INT.withName("optixFlowTrustEnabled")  // 540
+        ValueLayout.JAVA_INT.withName("optixFlowTrustEnabled"), // 540
+        ValueLayout.JAVA_INT.withName("specGuideTexGlId"),      // 544
+        ValueLayout.JAVA_INT.withName("specGuideFormatGl"),     // 548
+        ValueLayout.JAVA_INT.withName("enableRtReflGuides"),    // 552
+        ValueLayout.JAVA_INT.withName("_padRtGuide")            // 556
     );
 
-    // LinRtxStatus (1440 bytes)
+    // LinRtxRtReflectionConfig (104 bytes)
+    public static final StructLayout RT_REFL_CONFIG_LAYOUT = MemoryLayout.structLayout(
+        ValueLayout.JAVA_INT.withName("width"),                 // 0
+        ValueLayout.JAVA_INT.withName("height"),                // 4
+        ValueLayout.JAVA_INT.withName("frameIndex"),            // 8
+        ValueLayout.JAVA_INT.withName("flags"),                 // 12
+        ValueLayout.JAVA_INT.withName("controlSsboGlId"),       // 16
+        ValueLayout.JAVA_INT.withName("quadGeomSsboGlId"),      // 20
+        ValueLayout.JAVA_INT.withName("quadAttrSsboGlId"),      // 24
+        ValueLayout.JAVA_INT.withName("blockAtlasTexGlId"),     // 28
+        ValueLayout.JAVA_INT.withName("depthTexGlId"),          // 32
+        ValueLayout.JAVA_INT.withName("normalTexGlId"),         // 36
+        ValueLayout.JAVA_INT.withName("materialTexGlId"),       // 40
+        ValueLayout.JAVA_INT.withName("albedoTexGlId"),         // 44
+        ValueLayout.JAVA_INT.withName("outHitDirTexGlId"),      // 48
+        ValueLayout.JAVA_INT.withName("outHitDataTexGlId"),     // 52
+        ValueLayout.JAVA_INT.withName("depthFormatGl"),         // 56
+        ValueLayout.JAVA_INT.withName("normalFormatGl"),        // 60
+        ValueLayout.JAVA_INT.withName("materialFormatGl"),      // 64
+        ValueLayout.JAVA_INT.withName("albedoFormatGl"),        // 68
+        ValueLayout.JAVA_INT.withName("outHitDirFormatGl"),     // 72
+        ValueLayout.JAVA_INT.withName("outHitDataFormatGl"),    // 76
+        ValueLayout.JAVA_INT.withName("blockAtlasFormatGl"),    // 80
+        ValueLayout.JAVA_INT.withName("controlSsboBytes"),      // 84
+        ValueLayout.JAVA_INT.withName("quadGeomSsboBytes"),     // 88
+        ValueLayout.JAVA_INT.withName("quadAttrSsboBytes"),     // 92
+        ValueLayout.JAVA_FLOAT.withName("roughnessCutoff"),     // 96
+        ValueLayout.JAVA_FLOAT.withName("maxDistance")          // 100
+    );
+
+    // LinRtxStatus (1520 bytes)
     public static final StructLayout STATUS_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("structSize"),            // 0
         ValueLayout.JAVA_INT.withName("vkReady"),               // 4
@@ -229,7 +265,12 @@ public final class LinRtxNative {
         ValueLayout.JAVA_INT.withName("flashbackExportActive"), // 1364
         ValueLayout.JAVA_INT.withName("optixSupported"),        // 1368
         ValueLayout.JAVA_INT.withName("optixActive"),           // 1372
-        MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("optixVersion") // 1376
+        MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("optixVersion"), // 1376
+        ValueLayout.JAVA_INT.withName("rtRayQuerySupported"),   // 1440
+        ValueLayout.JAVA_INT.withName("rtReflActive"),          // 1444
+        ValueLayout.JAVA_INT.withName("rtStaticQuadCount"),     // 1448
+        ValueLayout.JAVA_INT.withName("rtDynamicQuadCount"),    // 1452
+        MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("rtStatusDetail") // 1456
     );
 
     public record StatusSnapshot(
@@ -276,7 +317,12 @@ public final class LinRtxNative {
         boolean flashbackExportActive,
         boolean optixSupported,
         boolean optixActive,
-        String optixVersion
+        String optixVersion,
+        boolean rtRayQuerySupported,
+        boolean rtReflActive,
+        int rtStaticQuadCount,
+        int rtDynamicQuadCount,
+        String rtStatusDetail
     ) {
         public static final StatusSnapshot EMPTY = new StatusSnapshot(
             false, false, false, false, false, false, false, false, false, false, false,
@@ -284,7 +330,8 @@ public final class LinRtxNative {
             false, false, false, 0, "-", "Inactive",
             false, false, false, false, false, 0, "-", "-", "Off",
             false, 0, 0.0f, false,
-            false, false, "-"
+            false, false, "-",
+            false, false, 0, 0, "Unavailable"
         );
     }
 
@@ -296,6 +343,7 @@ public final class LinRtxNative {
     private static MethodHandle mhEvaluateDlss;
     private static MethodHandle mhEvaluatePost;
     private static MethodHandle mhEvaluateDenoise;
+    private static MethodHandle mhTraceRtReflections;
     private static MethodHandle mhFetchGeneratedFrame;
     private static MethodHandle mhVkPresentFrame;
     private static MethodHandle mhResizeDisplay;
@@ -306,6 +354,7 @@ public final class LinRtxNative {
     private static Arena persistentArena;
     private static MemorySegment frameConfigSeg;
     private static MemorySegment denoiseConfigSeg;
+    private static MemorySegment rtReflConfigSeg;
     private static MemorySegment statusSeg;
     private static MemorySegment outWSeg;
     private static MemorySegment outHSeg;
@@ -331,6 +380,8 @@ public final class LinRtxNative {
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
             mhEvaluateDenoise = downcall(linker, lookup, "linrtx_evaluate_denoise",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+            mhTraceRtReflections = downcall(linker, lookup, "linrtx_trace_rt_reflections",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
             mhFetchGeneratedFrame = downcall(linker, lookup, "linrtx_fetch_generated_frame",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
             mhVkPresentFrame = downcall(linker, lookup, "linrtx_vk_present_frame",
@@ -345,6 +396,7 @@ public final class LinRtxNative {
             persistentArena = Arena.ofShared();
             frameConfigSeg = persistentArena.allocate(FRAME_CONFIG_LAYOUT);
             denoiseConfigSeg = persistentArena.allocate(DENOISE_CONFIG_LAYOUT);
+            rtReflConfigSeg = persistentArena.allocate(RT_REFL_CONFIG_LAYOUT);
             statusSeg = persistentArena.allocate(STATUS_LAYOUT);
             outWSeg = persistentArena.allocate(ValueLayout.JAVA_INT);
             outHSeg = persistentArena.allocate(ValueLayout.JAVA_INT);
@@ -453,6 +505,11 @@ public final class LinRtxNative {
         return denoiseConfigSeg;
     }
 
+    public static MemorySegment scratchRtReflConfig() {
+        rtReflConfigSeg.fill((byte) 0);
+        return rtReflConfigSeg;
+    }
+
     public static void putFloatArray(MemorySegment base, long offset, float[] values, int count) {
         for (int i = 0; i < count; i++) {
             base.set(ValueLayout.JAVA_FLOAT, offset + (long) i * 4L, values[i]);
@@ -481,6 +538,15 @@ public final class LinRtxNative {
         if (!loaded) return -1;
         try {
             return (int) mhEvaluateDenoise.invokeExact(denoiseSeg);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    public static int traceRtReflections(MemorySegment rtReflSeg) {
+        if (!loaded) return -1;
+        try {
+            return (int) mhTraceRtReflections.invokeExact(rtReflSeg);
         } catch (Throwable t) {
             return -1;
         }
@@ -561,7 +627,12 @@ public final class LinRtxNative {
                 statusSeg.get(ValueLayout.JAVA_INT, 1364) != 0,
                 statusSeg.get(ValueLayout.JAVA_INT, 1368) != 0,
                 statusSeg.get(ValueLayout.JAVA_INT, 1372) != 0,
-                readCString(statusSeg, 1376, 64)
+                readCString(statusSeg, 1376, 64),
+                statusSeg.get(ValueLayout.JAVA_INT, 1440) != 0,
+                statusSeg.get(ValueLayout.JAVA_INT, 1444) != 0,
+                statusSeg.get(ValueLayout.JAVA_INT, 1448),
+                statusSeg.get(ValueLayout.JAVA_INT, 1452),
+                readCString(statusSeg, 1456, 64)
             );
         } catch (Throwable t) {
             return StatusSnapshot.EMPTY;

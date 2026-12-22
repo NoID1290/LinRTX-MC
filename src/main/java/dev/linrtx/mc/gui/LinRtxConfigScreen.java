@@ -184,6 +184,8 @@ public final class LinRtxConfigScreen extends Screen {
         cfg.rrPreset = RrPreset.DEFAULT;
         cfg.gbufferGuideMode = GbufferGuideMode.AUTO;
         cfg.preTonemapIrisDenoise = true;
+        cfg.rtReflections = true;
+        cfg.rtReflectionGuides = true;
         cfg.denoiseTemporalBlend = 0.88f;
         cfg.denoiseStrength = 1.0f;
         cfg.denoiseNoiseThreshold = 0.0f;
@@ -352,7 +354,7 @@ public final class LinRtxConfigScreen extends Screen {
         String card1Hint = cfg.denoiseMode.isOptix()
             ? (curSt.optixSupported() ? "OptiX AI Ready" : "OptiX N/A")
             : cfg.rrPreset.name();
-        int r1 = addCard(y, 3, "DENOISER & DLSS RAY RECONSTRUCTION", card1Hint);
+        int r1 = addCard(y, 4, "DENOISER & DLSS RAY RECONSTRUCTION", card1Hint);
         addRenderableWidget(new RtxCycleButton(
             innerX, r1, halfW, rowH, "Denoiser", shortDenoiseMode(cfg.denoiseMode),
             () -> {
@@ -417,8 +419,30 @@ public final class LinRtxConfigScreen extends Screen {
             cfg.gbufferGuideMode.displayName
         ));
 
+        int r4 = r3 + rowH + rowGap;
+        addRenderableWidget(new RtxToggleButton(
+            innerX, r4, halfW, rowH, "HW RT Reflections", cfg.rtReflections,
+            () -> {
+                cfg.rtReflections = !cfg.rtReflections;
+                cfg.save();
+                LinRtxPipeline.get().requestHistoryReset();
+                this.rebuildWidgets();
+            },
+            "Enables Vulkan VK_KHR_ray_query hardware RT primary specular reflections for CineX."
+        ));
+        addRenderableWidget(new RtxToggleButton(
+            rightX, r4, halfW, rowH, "RT Spec Guides", cfg.rtReflectionGuides,
+            () -> {
+                cfg.rtReflectionGuides = !cfg.rtReflectionGuides;
+                cfg.save();
+                LinRtxPipeline.get().requestHistoryReset();
+                this.rebuildWidgets();
+            },
+            "Feeds Fresnel SpecularAlbedo, SpecularHitDistance, and parallax SpecularMvec into DLSS-RR."
+        ));
+
         // Card 2: Precision Noise Bypass & SVGF Filtering
-        y = cardBottom(y, 3) + secGap;
+        y = cardBottom(y, 4) + secGap;
         String bypassHint = (cfg.denoiseNoiseThreshold <= 0.0005f)
             ? "Full Denoise"
             : String.format(Locale.ROOT, "Accept <= %.1f%%", cfg.denoiseNoiseThreshold * 100.0f);

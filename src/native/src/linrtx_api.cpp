@@ -11,6 +11,7 @@
 #include "ngx_worker.hpp"
 #include "optix_denoiser.hpp"
 #include "rtx_hdr.hpp"
+#include "rt_reflections.hpp"
 #include "svgf_denoiser.hpp"
 #include "vk_ngx_context.hpp"
 #include "vk_presenter.hpp"
@@ -94,6 +95,7 @@ struct EngineState {
     PreTonemapHelper preTonemap;
     StaticAutoStop staticAutoStop;
     LightChangeDetector lightChangeDetector;
+    RtReflectionEngine rtReflections;
     DlssSrEngine dlssSr;
     DlssRrEngine dlssRr;
     DlssFgEngine dlssFg;
@@ -129,6 +131,7 @@ struct EngineState {
     SharedTexture texPreAlbedoIn;
     SharedTexture texPreNormalsIn;
     SharedTexture texPreMaterialIn;
+    SharedTexture texPreSpecGuideIn;
 
     SharedTexture* lastRealFrameTex = nullptr;
     uint32_t lastGeneratedCount = 0;
@@ -186,6 +189,7 @@ struct EngineState {
         ctx.destroySharedTexture(texPreAlbedoIn);
         ctx.destroySharedTexture(texPreNormalsIn);
         ctx.destroySharedTexture(texPreMaterialIn);
+        ctx.destroySharedTexture(texPreSpecGuideIn);
         for (auto& t : texInterpOut) {
             ctx.destroySharedTexture(t);
         }
@@ -234,8 +238,10 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
     // Tear down any previous session cleanly
     if (s.initialized) {
         s.presenter.destroy(s.ctx);
+        s.rtReflections.destroyGl(s.ctx);
         s.destroyAllTextures();
         ngxWorker().run([&]() {
+            s.rtReflections.destroyVk(s.ctx);
             s.lightChangeDetector.destroy(s.ctx);
             s.staticAutoStop.destroy(s.ctx);
             s.preTonemap.destroy(s.ctx);
@@ -301,6 +307,9 @@ int32_t linrtx_init(const LinRtxInitConfig* config) {
     s.status.dlssnrNgxSupported = s.ctx.dlssnrSupported ? 1 : 0;
     s.status.dlssnrUnlocked = (s.ctx.pciVendorId == 0x10DE) ? 1 : 0;
     s.status.optixSupported = s.optix.isSupported() ? 1 : 0;
+    s.status.rtRayQuerySupported = s.ctx.rtRayQuerySupported ? 1 : 0;
+    std::snprintf(s.status.rtStatusDetail, sizeof(s.status.rtStatusDetail), "%s",
+                  s.ctx.rtRayQuerySupported ? "Ready (VK_KHR_ray_query)" : "SW-BVH fallback");
     std::snprintf(s.status.gpuName, sizeof(s.status.gpuName), "%s", s.ctx.gpuName.c_str());
     std::snprintf(s.status.gpuArchName, sizeof(s.status.gpuArchName), "%s", s.ctx.gpuArchName.c_str());
     std::snprintf(s.status.driverVersion, sizeof(s.status.driverVersion), "%s", s.ctx.driverVersion.c_str());
@@ -665,18 +674,21 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
             SharedTexture* rrSpec = hasExpSpec ? &s.texSpecularAlbedoIn : nullptr;
             SharedTexture* rrNorm = hasExpNorm ? &s.texNormalsIn : nullptr;
             SharedTexture* rrRough = hasExpRough ? &s.texRoughnessIn : nullptr;
+            SharedTexture* rrSpecHitDist = nullptr;
+            SharedTexture* rrSpecMvec = nullptr;
             if ((rrAlb || rrNorm) && (frame->gbufferNormalsAreWorld != 0 || !rrSpec || !rrRough)) {
                 std::string gErr;
                 const bool normPacked = (frame->normalsFormatGl == kGlRgba8 || frame->normalsFormatGl == 0x8C43);
                 if (!s.preTonemap.completeGuides(
                         s.ctx, s.ctx.cmdBuf, frame->renderWidth, frame->renderHeight,
-                        s.texColorIn, s.texDepthIn, rrAlb, rrNorm, nullptr,
+                        s.texColorIn, s.texDepthIn, &s.texMvecIn,
+                        rrAlb, rrNorm, nullptr, nullptr, false,
                         frame->gbufferNormalsAreWorld != 0, normPacked,
                         frame->depthInverted != 0,
                         frame->cameraNear > 0.0f ? frame->cameraNear : 0.05f,
                         frame->cameraFar > 1.0f ? frame->cameraFar : 256.0f,
-                        frame->worldToView,
-                        rrAlb, rrSpec, rrNorm, rrRough, gErr)) {
+                        frame->worldToView, frame->clipToView, frame->viewToClip, frame->clipToPrevClip,
+                        rrAlb, rrSpec, rrNorm, rrRough, rrSpecHitDist, rrSpecMvec, gErr)) {
                     logNative("Stage1 guide completion warning: %s", gErr.c_str());
                 }
             }
@@ -684,6 +696,7 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame) {
                     s.ctx, s.ctx.cmdBuf, *frame,
                     s.texColorIn, s.texDepthIn, s.texMvecIn,
                     rrAlb, rrSpec, rrNorm, rrRough,
+                    nullptr, nullptr,
                     s.texDlssOut, activeRrPreset, rrErr, rrCode)) {
                 upscaledOk = true;
                 usedRr = 1;
@@ -936,6 +949,8 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     const bool hasAlb = (cfg->diffuseAlbedoTexGlId != 0);
     const bool hasNorm = (cfg->normalsTexGlId != 0);
     const bool hasMat = (cfg->materialTexGlId != 0);
+    const bool useRtGuides = (cfg->enableRtReflGuides != 0u);
+    const bool hasSpecGuide = useRtGuides && (cfg->specGuideTexGlId != 0);
     if (okAlloc && hasAlb) {
         VkFormat aVk = VK_FORMAT_R8G8B8A8_UNORM;
         GLenum aGl = kGlRgba8;
@@ -954,13 +969,19 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
         mapGlFormatToVk(cfg->materialFormatGl, VK_FORMAT_R16G16B16A16_SFLOAT, kGlRgba16f, mVk, mGl);
         okAlloc = s.ensureTex(s.texPreMaterialIn, cfg->width, cfg->height, mVk, kSrvUsage, mGl, true);
     }
+    if (okAlloc && hasSpecGuide) {
+        VkFormat sgVk = VK_FORMAT_R32G32B32A32_SFLOAT;
+        GLenum sgGl = 0x8814;
+        mapGlFormatToVk(cfg->specGuideFormatGl, VK_FORMAT_R32G32B32A32_SFLOAT, 0x8814, sgVk, sgGl);
+        okAlloc = s.ensureTex(s.texPreSpecGuideIn, cfg->width, cfg->height, sgVk, kSrvUsage, sgGl, true);
+    }
 
     if (!okAlloc) {
         s.setStatusError(-3, "Failed to allocate pre-tonemap denoise textures");
         return -3;
     }
 
-    SharedTexture* glInTexs[7]{};
+    SharedTexture* glInTexs[8]{};
     uint32_t glInCount = 0;
     s.ctx.copyGlToShared(cfg->hdrColorTexGlId, s.texPreHdrIn, cfg->width, cfg->height);
     glInTexs[glInCount++] = &s.texPreHdrIn;
@@ -979,6 +1000,10 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     if (hasMat) {
         s.ctx.copyGlToShared(cfg->materialTexGlId, s.texPreMaterialIn, cfg->width, cfg->height);
         glInTexs[glInCount++] = &s.texPreMaterialIn;
+    }
+    if (hasSpecGuide) {
+        s.ctx.copyGlToShared(cfg->specGuideTexGlId, s.texPreSpecGuideIn, cfg->width, cfg->height);
+        glInTexs[glInCount++] = &s.texPreSpecGuideIn;
     }
 
     const bool glSignaled = s.ctx.signalGlToVkSemaphore(glInTexs, glInCount);
@@ -1193,18 +1218,22 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
             SharedTexture* gSpec = nullptr;
             SharedTexture* gNorm = nullptr;
             SharedTexture* gRough = nullptr;
+            SharedTexture* gSpecHitDist = nullptr;
+            SharedTexture* gSpecMvec = nullptr;
             SharedTexture* preOutVk = nullptr;
             if (s.preTonemap.completeGuides(
                     s.ctx, s.ctx.cmdBuf, cfg->width, cfg->height,
-                    *preHdrVk, s.texPreDepthIn,
+                    *preHdrVk, s.texPreDepthIn, &s.texPreMvecIn,
                     hasAlb ? &s.texPreAlbedoIn : nullptr,
                     hasNorm ? &s.texPreNormalsIn : nullptr,
                     hasMat ? &s.texPreMaterialIn : nullptr,
+                    hasSpecGuide ? &s.texPreSpecGuideIn : nullptr,
+                    useRtGuides,
                     cfg->normalsAreWorld != 0, normPacked, true,
                     cfg->cameraNear > 0.0f ? cfg->cameraNear : 0.05f,
                     cfg->cameraFar > 1.0f ? cfg->cameraFar : 256.0f,
-                    cfg->worldToView,
-                    gAlb, gSpec, gNorm, gRough, err) &&
+                    cfg->worldToView, cfg->clipToView, cfg->viewToClip, cfg->clipToPrevClip,
+                    gAlb, gSpec, gNorm, gRough, gSpecHitDist, gSpecMvec, err) &&
                 s.preTonemap.ensurePreHdrOutVk(s.ctx, cfg->width, cfg->height, preOutVk, err)) {
 
                 LinRtxFrameConfig rrFrame{};
@@ -1248,6 +1277,8 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
                         s.ctx, s.ctx.cmdBuf, rrFrame,
                         *preHdrVk, s.texPreDepthIn, s.texPreMvecIn,
                         gAlb, gSpec, gNorm, gRough,
+                        useRtGuides ? gSpecHitDist : nullptr,
+                        useRtGuides ? gSpecMvec : nullptr,
                         *preOutVk, activeRrPreset, rrErr, rrCode)) {
                     usedPreRr = true;
                     denoisedSrc = preOutVk;
@@ -1391,6 +1422,50 @@ int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* cfg) {
     } else if (usedPreSvgf) {
         std::snprintf(s.status.denoiserStatus, sizeof(s.status.denoiserStatus),
                       "Iris Pre-Tonemap SVGF%s", lockSuffix);
+    }
+    return 0;
+}
+
+int32_t linrtx_trace_rt_reflections(const LinRtxRtReflectionConfig* cfg) {
+    EngineState& s = engine();
+    std::lock_guard<std::mutex> lock(s.mu);
+
+    if (!s.initialized || !s.ctx.vkReady) {
+        return -1;
+    }
+    if (!cfg || cfg->width == 0 || cfg->height == 0) {
+        return -10;
+    }
+    if (!s.ctx.rtRayQuerySupported) {
+        s.status.rtReflActive = 0;
+        s.status.rtStaticQuadCount = 0;
+        s.status.rtDynamicQuadCount = 0;
+        std::snprintf(s.status.rtStatusDetail, sizeof(s.status.rtStatusDetail), "Unavailable (SW-BVH fallback)");
+        return -2;
+    }
+
+    std::string rtErr;
+    int32_t staticQuads = 0;
+    int32_t dynQuads = 0;
+    if (!s.rtReflections.trace(s.ctx, *cfg, staticQuads, dynQuads, rtErr)) {
+        s.status.rtReflActive = 0;
+        if (!rtErr.empty()) {
+            logNative("linrtx_trace_rt_reflections warning: %s", rtErr.c_str());
+            std::snprintf(s.status.rtStatusDetail, sizeof(s.status.rtStatusDetail), "%.63s", rtErr.c_str());
+        }
+        return -3;
+    }
+
+    s.status.rtStaticQuadCount = staticQuads;
+    s.status.rtDynamicQuadCount = dynQuads;
+    const bool active = ((cfg->flags & LINRTX_RT_FLAG_ENABLED) != 0u) && (staticQuads + dynQuads > 0);
+    s.status.rtReflActive = active ? 1 : 0;
+    if (active) {
+        std::snprintf(s.status.rtStatusDetail, sizeof(s.status.rtStatusDetail),
+                      "HW RayQuery static=%d dyn=%d", staticQuads, dynQuads);
+    } else {
+        std::snprintf(s.status.rtStatusDetail, sizeof(s.status.rtStatusDetail),
+                      "Standby (SW-BVH fallback)");
     }
     return 0;
 }
@@ -1724,8 +1799,10 @@ void linrtx_shutdown(void) {
     if (!s.initialized) return;
     logNative("linrtx_shutdown: shutting down engine");
     s.presenter.destroy(s.ctx);
+    s.rtReflections.destroyGl(s.ctx);
     s.destroyAllTextures();
     ngxWorker().run([&]() {
+        s.rtReflections.destroyVk(s.ctx);
         s.lightChangeDetector.destroy(s.ctx);
         s.staticAutoStop.destroy(s.ctx);
         s.preTonemap.destroy(s.ctx);

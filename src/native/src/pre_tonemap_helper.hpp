@@ -33,19 +33,27 @@ public:
                         uint32_t h,
                         SharedTexture& colorIn,
                         SharedTexture& depthIn,
+                        SharedTexture* mvecIn,
                         SharedTexture* explicitAlbedo,
                         SharedTexture* explicitNormals,
                         SharedTexture* explicitMaterial,
+                        SharedTexture* explicitSpecGuide,
+                        bool enableRtReflGuides,
                         bool normalsAreWorld,
                         bool normalsPacked01,
                         bool reverseZ,
                         float nearPlane,
                         float farPlane,
                         const float worldToView[16],
+                        const float clipToViewVk[16],
+                        const float viewToClipVk[16],
+                        const float clipToPrevClipVk[16],
                         SharedTexture*& outAlb,
                         SharedTexture*& outSpec,
                         SharedTexture*& outNorm,
                         SharedTexture*& outRough,
+                        SharedTexture*& outSpecHitDist,
+                        SharedTexture*& outSpecMvec,
                         std::string& outError);
 
     bool resolvePreTonemap(VkNgxContext& ctx,
@@ -95,6 +103,9 @@ private:
     SharedTexture texGuideSpec_;
     SharedTexture texGuideNorm_;
     SharedTexture texGuideRough_;
+    SharedTexture texGuideSpecHitDist_;
+    SharedTexture texGuideSpecMvec_;
+    SharedBuffer guideCamBuf_;
     SharedTexture fallbackDummy_;
 };
 

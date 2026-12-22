@@ -88,7 +88,28 @@ bool GlDispatch::init() {
     semOk &= loadGlFn(getter, "glSignalSemaphoreEXT", pSignalSemaphoreEXT);
     hasExtSemaphoreFd = semOk;
 
+    loadGlFn(getter, "glGetTexLevelParameteriv", pGetTexLevelParameteriv);
+
     hasCopyImage = loadGlFn(getter, "glCopyImageSubData", pCopyImageSubData);
+
+    bool bufOk = true;
+    bufOk &= loadGlFn(getter, "glGenBuffers", pGenBuffers);
+    bufOk &= loadGlFn(getter, "glDeleteBuffers", pDeleteBuffers);
+    bufOk &= loadGlFn(getter, "glBindBuffer", pBindBuffer);
+    bufOk &= loadGlFn(getter, "glGetBufferParameteriv", pGetBufferParameteriv);
+    bufOk &= loadGlFn(getter, "glBufferStorageMemEXT", pBufferStorageMemEXT);
+    bufOk &= loadGlFn(getter, "glCopyBufferSubData", pCopyBufferSubData);
+    bufOk &= loadGlFn(getter, "glMemoryBarrier", pMemoryBarrier);
+    hasBufferMemInterop = memOk && bufOk;
+
+    bool mapOk = true;
+    mapOk &= loadGlFn(getter, "glBufferStorage", pBufferStorage);
+    mapOk &= loadGlFn(getter, "glMapBufferRange", pMapBufferRange);
+    mapOk &= loadGlFn(getter, "glUnmapBuffer", pUnmapBuffer);
+    mapOk &= loadGlFn(getter, "glFenceSync", pFenceSync);
+    mapOk &= loadGlFn(getter, "glClientWaitSync", pClientWaitSync);
+    mapOk &= loadGlFn(getter, "glDeleteSync", pDeleteSync);
+    hasPersistentMap = bufOk && mapOk;
 
     initialized = true;
     return hasExtMemoryObjectFd && hasExtSemaphoreFd;

@@ -72,6 +72,20 @@ public:
                     const void* pushConstants,
                     uint32_t pushConstantSize);
 
+    void dispatchGroupsEx(VkCommandBuffer cmd,
+                          VkDevice device,
+                          const SharedTexture* const* samplers,
+                          uint32_t samplerCount,
+                          const SharedTexture* const* storageImages,
+                          uint32_t storageImageCount,
+                          const VkBuffer* storageBuffers,
+                          uint32_t storageBufferCount,
+                          uint32_t groupsX,
+                          uint32_t groupsY,
+                          uint32_t groupsZ,
+                          const void* pushConstants,
+                          uint32_t pushConstantSize);
+
 private:
     static constexpr uint32_t kMaxSets = 16;
 

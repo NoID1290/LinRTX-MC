@@ -33,6 +33,8 @@ public:
                   SharedTexture* explicitSpecularAlbedo,
                   SharedTexture* explicitNormals,
                   SharedTexture* explicitRoughness,
+                  SharedTexture* explicitSpecularHitDist,
+                  SharedTexture* explicitSpecularMvec,
                   SharedTexture& colorOut,
                   int32_t& outActivePreset,
                   std::string& outError,
@@ -75,6 +77,7 @@ private:
     SharedTexture dummyGuideTex_;
 
     bool loggedFirstEval_ = false;
+    bool disableExtendedGuides_ = false;
     uint32_t errLogCount_ = 0;
     std::string versionStr_ = "310.9.16";
 };

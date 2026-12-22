@@ -6,10 +6,15 @@ import com.mojang.blaze3d.textures.GpuTexture;
 import net.fabricmc.loader.api.FabricLoader;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.api.v0.IrisApi;
+import net.irisshaders.iris.gl.buffer.ShaderStorageBuffer;
+import net.irisshaders.iris.gl.buffer.ShaderStorageBufferHolder;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.WorldRenderingPipeline;
 import net.irisshaders.iris.targets.Blaze3dRenderTargetExt;
 import net.irisshaders.iris.targets.RenderTargets;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
@@ -43,6 +48,14 @@ public final class IrisCompat {
         }
     }
 
+    public record SsboInfo(int glId, long sizeBytes) {
+        public static final SsboInfo INVALID = new SsboInfo(0, 0L);
+
+        public boolean valid() {
+            return glId > 0 && sizeBytes > 0L;
+        }
+    }
+
     public static boolean isLoaded() {
         return IRIS_LOADED;
     }
@@ -54,6 +67,26 @@ public final class IrisCompat {
     public static TargetInfo inspectRenderTarget(Object renderTargetsObj, int colorIndex) {
         if (!IRIS_LOADED) return TargetInfo.INVALID;
         return IrisBridge.inspectRenderTarget(renderTargetsObj, colorIndex);
+    }
+
+    public static SsboInfo inspectSsbo(int bindingIndex) {
+        if (!IRIS_LOADED) return SsboInfo.INVALID;
+        return IrisBridge.inspectSsbo(bindingIndex);
+    }
+
+    public static int resolveBlockAtlasGlId() {
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.getTextureManager() == null) return 0;
+            AbstractTexture tex = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
+            if (tex == null) return 0;
+            GpuTexture gpuTex = tex.getTexture();
+            if (gpuTex instanceof GlTexture glTex && !glTex.isClosed()) {
+                return glTex.glId();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
     }
 
     public static int resolveRenderTargetsDepthGlId(Object renderTargetsObj) {
@@ -127,15 +160,17 @@ public final class IrisCompat {
      * Triggered only when Iris is confirmed present by FabricLoader.
      */
     private static final class IrisBridge {
-        private static final Field RENDER_TARGETS_FIELD = findRenderTargetsField();
+        private static final Field RENDER_TARGETS_FIELD = findField(IrisRenderingPipeline.class, "renderTargets");
+        private static final Field SSBO_HOLDER_FIELD = findField(IrisRenderingPipeline.class, "shaderStorageBufferHolder");
+        private static final Field SSBO_BUFFERS_FIELD = findField(ShaderStorageBufferHolder.class, "buffers");
 
-        private static Field findRenderTargetsField() {
+        private static Field findField(Class<?> cls, String name) {
             try {
-                Field f = IrisRenderingPipeline.class.getDeclaredField("renderTargets");
+                Field f = cls.getDeclaredField(name);
                 f.setAccessible(true);
                 return f;
             } catch (Throwable t) {
-                LOGGER.warn("Could not reflect IrisRenderingPipeline.renderTargets: {}", t.toString());
+                LOGGER.warn("Could not reflect {}.{}: {}", cls.getSimpleName(), name, t.toString());
                 return null;
             }
         }
@@ -204,6 +239,34 @@ public final class IrisCompat {
             } catch (Throwable t) {
                 return TargetInfo.INVALID;
             }
+        }
+
+        static SsboInfo inspectSsbo(int bindingIndex) {
+            if (SSBO_HOLDER_FIELD == null || SSBO_BUFFERS_FIELD == null) {
+                return SsboInfo.INVALID;
+            }
+            try {
+                WorldRenderingPipeline pipeline = Iris.getPipelineManager().getPipelineNullable();
+                if (!(pipeline instanceof IrisRenderingPipeline irisPipeline)) {
+                    return SsboInfo.INVALID;
+                }
+                Object holder = SSBO_HOLDER_FIELD.get(irisPipeline);
+                if (!(holder instanceof ShaderStorageBufferHolder ssboHolder)) {
+                    return SsboInfo.INVALID;
+                }
+                Object rawBuffers = SSBO_BUFFERS_FIELD.get(ssboHolder);
+                if (!(rawBuffers instanceof ShaderStorageBuffer[] buffers)) {
+                    return SsboInfo.INVALID;
+                }
+                for (ShaderStorageBuffer buf : buffers) {
+                    if (buf != null && buf.getIndex() == bindingIndex && buf.getId() > 0 && buf.getSize() > 0L) {
+                        return new SsboInfo(buf.getId(), buf.getSize());
+                    }
+                }
+            } catch (Throwable t) {
+                LOGGER.debug("Failed inspecting Iris SSBO {}: {}", bindingIndex, t.toString());
+            }
+            return SsboInfo.INVALID;
         }
 
         static int getDepthFromTargets(Object renderTargetsObj) {

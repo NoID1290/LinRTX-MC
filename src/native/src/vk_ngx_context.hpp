@@ -30,6 +30,19 @@ struct SharedTexture {
     bool valid() const { return image != VK_NULL_HANDLE && view != VK_NULL_HANDLE; }
 };
 
+struct SharedBuffer {
+    VkDeviceSize size = 0;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceAddress deviceAddress = 0;
+    void* mappedPtr = nullptr;
+
+    GLuint glBuf = 0;
+    GLuint glMemObj = 0;
+
+    bool valid() const { return buffer != VK_NULL_HANDLE && memory != VK_NULL_HANDLE && size > 0; }
+};
+
 struct SharedSemaphore {
     VkSemaphore vkSem = VK_NULL_HANDLE;
     GLuint glSem = 0;
@@ -54,6 +67,12 @@ struct VkNgxContext {
     PFN_vkGetMemoryFdKHR pfnGetMemoryFdKHR = nullptr;
     PFN_vkGetSemaphoreFdKHR pfnGetSemaphoreFdKHR = nullptr;
     PFN_vkSetHdrMetadataEXT pfnSetHdrMetadataEXT = nullptr;
+    PFN_vkGetBufferDeviceAddress pfnGetBufferDeviceAddress = nullptr;
+    PFN_vkCreateAccelerationStructureKHR pfnCreateAccelerationStructureKHR = nullptr;
+    PFN_vkDestroyAccelerationStructureKHR pfnDestroyAccelerationStructureKHR = nullptr;
+    PFN_vkGetAccelerationStructureBuildSizesKHR pfnGetAccelerationStructureBuildSizesKHR = nullptr;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR pfnGetAccelerationStructureDeviceAddressKHR = nullptr;
+    PFN_vkCmdBuildAccelerationStructuresKHR pfnCmdBuildAccelerationStructuresKHR = nullptr;
 
     NVSDK_NGX_Parameter* ngxParams = nullptr;
     bool vkReady = false;
@@ -62,6 +81,8 @@ struct VkNgxContext {
     bool dlssdSupported = false;
     bool dlssgSupported = false;
     bool dlssnrSupported = false;
+    bool rtRayQuerySupported = false;
+    uint32_t minAsScratchAlign = 256;
     bool hasSurfaceExts = false;
     bool hasSwapchainColorspace = false;
     bool hasHdrMetadata = false;
@@ -98,6 +119,13 @@ struct VkNgxContext {
                              bool exportToGl);
     void destroySharedTexture(SharedTexture& tex);
 
+    bool createSharedBuffer(SharedBuffer& buf,
+                            VkDeviceSize size,
+                            VkBufferUsageFlags usage,
+                            VkMemoryPropertyFlags memProps,
+                            bool exportToGl);
+    void destroySharedBuffer(SharedBuffer& buf);
+
     void cmdBarrier(VkCommandBuffer cmd,
                     SharedTexture& tex,
                     VkImageLayout newLayout,
@@ -111,6 +139,12 @@ struct VkNgxContext {
                         uint32_t w,
                         uint32_t h);
 
+    bool copyGlToSharedBuffer(GLuint srcGlBuf,
+                              const SharedBuffer& dstShared,
+                              VkDeviceSize srcOffset,
+                              VkDeviceSize dstOffset,
+                              VkDeviceSize bytes);
+
     bool copySharedToGl(const SharedTexture& srcShared,
                         GLuint dstGlTex,
                         uint32_t w,
@@ -119,6 +153,10 @@ struct VkNgxContext {
     // Must be called on the active OpenGL Render thread after copyGlToShared and before ngxWorker().
     // Returns true when glToVkSem was signaled via glSignalSemaphoreEXT.
     bool signalGlToVkSemaphore(SharedTexture* const* textures, uint32_t count);
+    bool signalGlToVkSemaphoreEx(SharedBuffer* const* buffers,
+                                 uint32_t bufCount,
+                                 SharedTexture* const* textures,
+                                 uint32_t texCount);
 
     // Must be called on the active OpenGL Render thread after ngxWorker() submits a command
     // buffer with signalGlSemaphore=true (when outSignaledGl is true) and before copySharedToGl.

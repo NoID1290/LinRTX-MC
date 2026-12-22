@@ -428,16 +428,73 @@ bool VkNgxContext::init(const LinRtxInitConfig* cfg) {
         appendUniqueExt(devExts, devSeen, VK_EXT_HDR_METADATA_EXTENSION_NAME);
     }
 
+    const bool hasRtExts =
+        hasExtension(availDevExts, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+        hasExtension(availDevExts, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        hasExtension(availDevExts, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    if (hasRtExts) {
+        appendUniqueExt(devExts, devSeen, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        appendUniqueExt(devExts, devSeen, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        appendUniqueExt(devExts, devSeen, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        if (hasExtension(availDevExts, VK_KHR_SPIRV_1_4_EXTENSION_NAME)) {
+            appendUniqueExt(devExts, devSeen, VK_KHR_SPIRV_1_4_EXTENSION_NAME);
+        }
+        if (hasExtension(availDevExts, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME)) {
+            appendUniqueExt(devExts, devSeen, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
+        }
+        if (hasExtension(availDevExts, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
+            std::erase_if(devExts, [](const char* s) {
+                return std::strcmp(s, VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) == 0;
+            });
+            appendUniqueExt(devExts, devSeen, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+        }
+    }
+
+    VkPhysicalDeviceRayQueryFeaturesKHR rqFeats{};
+    rqFeats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeats{};
+    asFeats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    asFeats.pNext = &rqFeats;
+
     VkPhysicalDeviceVulkan12Features vk12{};
     vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    vk12.pNext = hasRtExts ? &asFeats : nullptr;
     VkPhysicalDeviceFeatures2 feats2{};
     feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     feats2.pNext = &vk12;
     vkGetPhysicalDeviceFeatures2(physicalDevice, &feats2);
 
+    minAsScratchAlign = 256;
+    if (hasRtExts) {
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{};
+        asProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &asProps;
+        vkGetPhysicalDeviceProperties2(physicalDevice, &props2);
+        if (asProps.minAccelerationStructureScratchOffsetAlignment > 0) {
+            minAsScratchAlign = asProps.minAccelerationStructureScratchOffsetAlignment;
+        }
+    }
+
+    const bool rtFeatsAvailable = hasRtExts &&
+                                  (asFeats.accelerationStructure == VK_TRUE) &&
+                                  (rqFeats.rayQuery == VK_TRUE) &&
+                                  (vk12.bufferDeviceAddress == VK_TRUE);
+
     // Enable safe device features needed by NGX and compute shaders
+    VkPhysicalDeviceRayQueryFeaturesKHR enableRqFeats{};
+    enableRqFeats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    enableRqFeats.rayQuery = rtFeatsAvailable ? VK_TRUE : VK_FALSE;
+
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR enableAsFeats{};
+    enableAsFeats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    enableAsFeats.pNext = &enableRqFeats;
+    enableAsFeats.accelerationStructure = rtFeatsAvailable ? VK_TRUE : VK_FALSE;
+
     VkPhysicalDeviceVulkan12Features enableVk12{};
     enableVk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    enableVk12.pNext = hasRtExts ? &enableAsFeats : nullptr;
     enableVk12.bufferDeviceAddress = vk12.bufferDeviceAddress;
     enableVk12.timelineSemaphore = vk12.timelineSemaphore;
     enableVk12.descriptorIndexing = vk12.descriptorIndexing;
@@ -481,6 +538,33 @@ bool VkNgxContext::init(const LinRtxInitConfig* cfg) {
     pfnGetMemoryFdKHR = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
     pfnGetSemaphoreFdKHR = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(vkGetDeviceProcAddr(device, "vkGetSemaphoreFdKHR"));
     pfnSetHdrMetadataEXT = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(vkGetDeviceProcAddr(device, "vkSetHdrMetadataEXT"));
+
+    pfnGetBufferDeviceAddress = reinterpret_cast<PFN_vkGetBufferDeviceAddress>(
+        vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddress"));
+    if (!pfnGetBufferDeviceAddress) {
+        pfnGetBufferDeviceAddress = reinterpret_cast<PFN_vkGetBufferDeviceAddress>(
+            vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddressKHR"));
+    }
+    pfnCreateAccelerationStructureKHR = reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(
+        vkGetDeviceProcAddr(device, "vkCreateAccelerationStructureKHR"));
+    pfnDestroyAccelerationStructureKHR = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(
+        vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR"));
+    pfnGetAccelerationStructureBuildSizesKHR = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(
+        vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR"));
+    pfnGetAccelerationStructureDeviceAddressKHR = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(
+        vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR"));
+    pfnCmdBuildAccelerationStructuresKHR = reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>(
+        vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR"));
+
+    rtRayQuerySupported = rtFeatsAvailable &&
+                          pfnGetBufferDeviceAddress &&
+                          pfnCreateAccelerationStructureKHR &&
+                          pfnDestroyAccelerationStructureKHR &&
+                          pfnGetAccelerationStructureBuildSizesKHR &&
+                          pfnGetAccelerationStructureDeviceAddressKHR &&
+                          pfnCmdBuildAccelerationStructuresKHR;
+    logNative("vkNgx.init: rtRayQuerySupported=%d minAsScratchAlign=%u",
+              rtRayQuerySupported ? 1 : 0, minAsScratchAlign);
 
     VkCommandPoolCreateInfo cpci{};
     cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -703,6 +787,7 @@ void VkNgxContext::shutdown() {
     dlssdSupported = false;
     dlssgSupported = false;
     dlssnrSupported = false;
+    rtRayQuerySupported = false;
     hasCooperativeMatrix = false;
     hasFloat8 = false;
     hasVkDeviceUuid = false;
@@ -853,6 +938,147 @@ void VkNgxContext::destroySharedTexture(SharedTexture& tex) {
     tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
+bool VkNgxContext::createSharedBuffer(SharedBuffer& buf,
+                                      VkDeviceSize size,
+                                      VkBufferUsageFlags usage,
+                                      VkMemoryPropertyFlags memProps,
+                                      bool exportToGl) {
+    destroySharedBuffer(buf);
+    if (!vkReady || size == 0) return false;
+    if (exportToGl && (!gl.hasBufferMemInterop || !pfnGetMemoryFdKHR)) {
+        return false;
+    }
+
+    VkExternalMemoryBufferCreateInfo embci{};
+    embci.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    embci.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.pNext = exportToGl ? &embci : nullptr;
+    bci.size = size;
+    bci.usage = usage;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    if (vkCreateBuffer(device, &bci, nullptr, &buf.buffer) != VK_SUCCESS) {
+        destroySharedBuffer(buf);
+        return false;
+    }
+
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device, buf.buffer, &req);
+    const uint32_t memType = findMemoryType(req.memoryTypeBits, memProps);
+    if (memType == UINT32_MAX) {
+        destroySharedBuffer(buf);
+        return false;
+    }
+
+    void* pNextChain = nullptr;
+
+    VkMemoryDedicatedAllocateInfo mdai{};
+    mdai.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+    mdai.buffer = buf.buffer;
+
+    VkExportMemoryAllocateInfo emai{};
+    emai.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+    emai.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+
+    VkMemoryAllocateFlagsInfo mafi{};
+    mafi.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+    mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+
+    if (exportToGl) {
+        emai.pNext = &mdai;
+        pNextChain = &emai;
+    } else if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) {
+        pNextChain = &mdai;
+    }
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) {
+        mafi.pNext = pNextChain;
+        pNextChain = &mafi;
+    }
+
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.pNext = pNextChain;
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = memType;
+
+    if (vkAllocateMemory(device, &mai, nullptr, &buf.memory) != VK_SUCCESS) {
+        destroySharedBuffer(buf);
+        return false;
+    }
+    if (vkBindBufferMemory(device, buf.buffer, buf.memory, 0) != VK_SUCCESS) {
+        destroySharedBuffer(buf);
+        return false;
+    }
+
+    buf.size = size;
+
+    if ((memProps & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
+        if (vkMapMemory(device, buf.memory, 0, size, 0, &buf.mappedPtr) != VK_SUCCESS) {
+            destroySharedBuffer(buf);
+            return false;
+        }
+    }
+
+    if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) && pfnGetBufferDeviceAddress) {
+        VkBufferDeviceAddressInfo bdai{};
+        bdai.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+        bdai.buffer = buf.buffer;
+        buf.deviceAddress = pfnGetBufferDeviceAddress(device, &bdai);
+    }
+
+    if (exportToGl) {
+        VkMemoryGetFdInfoKHR mgfi{};
+        mgfi.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+        mgfi.memory = buf.memory;
+        mgfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        int fd = -1;
+        if (pfnGetMemoryFdKHR(device, &mgfi, &fd) != VK_SUCCESS || fd < 0) {
+            destroySharedBuffer(buf);
+            return false;
+        }
+        gl.pCreateMemoryObjectsEXT(1, &buf.glMemObj);
+        GLint dedicated = 1;
+        gl.pMemoryObjectParameterivEXT(buf.glMemObj, kGlDedicatedMemoryObjectExt, &dedicated);
+        gl.pImportMemoryFdEXT(buf.glMemObj, req.size, kGlHandleTypeOpaqueFdExt, fd);
+        gl.pGenBuffers(1, &buf.glBuf);
+        GLint prevBuf = 0;
+        if (gl.pGetIntegerv) {
+            gl.pGetIntegerv(kGlCopyWriteBuffer, &prevBuf);
+        }
+        gl.pBindBuffer(kGlCopyWriteBuffer, buf.glBuf);
+        gl.pBufferStorageMemEXT(kGlCopyWriteBuffer, static_cast<GLsizeiptr>(size), buf.glMemObj, 0);
+        gl.pBindBuffer(kGlCopyWriteBuffer, static_cast<GLuint>(prevBuf));
+    }
+
+    return true;
+}
+
+void VkNgxContext::destroySharedBuffer(SharedBuffer& buf) {
+    if (buf.glBuf && gl.pDeleteBuffers) {
+        gl.pDeleteBuffers(1, &buf.glBuf);
+        buf.glBuf = 0;
+    }
+    if (buf.glMemObj && gl.pDeleteMemoryObjectsEXT) {
+        gl.pDeleteMemoryObjectsEXT(1, &buf.glMemObj);
+        buf.glMemObj = 0;
+    }
+    if (device != VK_NULL_HANDLE) {
+        if (buf.mappedPtr && buf.memory != VK_NULL_HANDLE) {
+            vkUnmapMemory(device, buf.memory);
+        }
+        if (buf.buffer != VK_NULL_HANDLE) vkDestroyBuffer(device, buf.buffer, nullptr);
+        if (buf.memory != VK_NULL_HANDLE) vkFreeMemory(device, buf.memory, nullptr);
+    }
+    buf.mappedPtr = nullptr;
+    buf.buffer = VK_NULL_HANDLE;
+    buf.memory = VK_NULL_HANDLE;
+    buf.deviceAddress = 0;
+    buf.size = 0;
+}
+
 void VkNgxContext::cmdBarrier(VkCommandBuffer cmd,
                               SharedTexture& tex,
                               VkImageLayout newLayout,
@@ -891,6 +1117,32 @@ bool VkNgxContext::copyGlToShared(GLuint srcGlTex,
     return true;
 }
 
+bool VkNgxContext::copyGlToSharedBuffer(GLuint srcGlBuf,
+                                        const SharedBuffer& dstShared,
+                                        VkDeviceSize srcOffset,
+                                        VkDeviceSize dstOffset,
+                                        VkDeviceSize bytes) {
+    if (!srcGlBuf || !dstShared.glBuf || bytes == 0 ||
+        !gl.pBindBuffer || !gl.pCopyBufferSubData) {
+        return false;
+    }
+    GLint prevRead = 0;
+    GLint prevWrite = 0;
+    if (gl.pGetIntegerv) {
+        gl.pGetIntegerv(kGlCopyReadBuffer, &prevRead);
+        gl.pGetIntegerv(kGlCopyWriteBuffer, &prevWrite);
+    }
+    gl.pBindBuffer(kGlCopyReadBuffer, srcGlBuf);
+    gl.pBindBuffer(kGlCopyWriteBuffer, dstShared.glBuf);
+    gl.pCopyBufferSubData(kGlCopyReadBuffer, kGlCopyWriteBuffer,
+                          static_cast<GLintptr>(srcOffset),
+                          static_cast<GLintptr>(dstOffset),
+                          static_cast<GLsizeiptr>(bytes));
+    gl.pBindBuffer(kGlCopyReadBuffer, static_cast<GLuint>(prevRead));
+    gl.pBindBuffer(kGlCopyWriteBuffer, static_cast<GLuint>(prevWrite));
+    return true;
+}
+
 bool VkNgxContext::copySharedToGl(const SharedTexture& srcShared,
                                   GLuint dstGlTex,
                                   uint32_t w,
@@ -909,9 +1161,35 @@ void VkNgxContext::waitGpuIdleFence() {
 }
 
 bool VkNgxContext::signalGlToVkSemaphore(SharedTexture* const* textures, uint32_t count) {
+    return signalGlToVkSemaphoreEx(nullptr, 0, textures, count);
+}
+
+bool VkNgxContext::signalGlToVkSemaphoreEx(SharedBuffer* const* buffers,
+                                            uint32_t bufCount,
+                                            SharedTexture* const* textures,
+                                            uint32_t count) {
     waitingOnGl = false;
     if (!vkReady || !glToVkSem.glSem || glToVkSem.vkSem == VK_NULL_HANDLE || !gl.pSignalSemaphoreEXT) {
         return false;
+    }
+
+    std::array<GLuint, 16> glBufIds{};
+    uint32_t uniqueBufCount = 0;
+    if (buffers) {
+        for (uint32_t i = 0; i < bufCount && uniqueBufCount < glBufIds.size(); ++i) {
+            SharedBuffer* buf = buffers[i];
+            if (!buf || buf->glBuf == 0) continue;
+            bool dup = false;
+            for (uint32_t j = 0; j < uniqueBufCount; ++j) {
+                if (glBufIds[j] == buf->glBuf) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                glBufIds[uniqueBufCount++] = buf->glBuf;
+            }
+        }
     }
 
     std::array<GLuint, 16> glTexIds{};
@@ -938,8 +1216,8 @@ bool VkNgxContext::signalGlToVkSemaphore(SharedTexture* const* textures, uint32_
 
     gl.pSignalSemaphoreEXT(
         glToVkSem.glSem,
-        0,
-        nullptr,
+        uniqueBufCount,
+        uniqueBufCount > 0 ? glBufIds.data() : nullptr,
         texCount,
         texCount > 0 ? glTexIds.data() : nullptr,
         texCount > 0 ? dstLayouts.data() : nullptr);

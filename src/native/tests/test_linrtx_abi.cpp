@@ -38,7 +38,7 @@ int main() {
     static_assert(offsetof(LinRtxFrameConfig, optixBlendFactor) == 664);
     static_assert(offsetof(LinRtxFrameConfig, optixFlowTrustEnabled) == 668);
 
-    static_assert(sizeof(LinRtxDenoiseConfig) == 544);
+    static_assert(sizeof(LinRtxDenoiseConfig) == 560);
     static_assert(offsetof(LinRtxDenoiseConfig, rrMode) == 96);
     static_assert(offsetof(LinRtxDenoiseConfig, inputsTopLeftVk) == 108);
     static_assert(offsetof(LinRtxDenoiseConfig, f1AccumActive) == 112);
@@ -55,8 +55,19 @@ int main() {
     static_assert(offsetof(LinRtxDenoiseConfig, materialFormatGl) == 532);
     static_assert(offsetof(LinRtxDenoiseConfig, optixBlendFactor) == 536);
     static_assert(offsetof(LinRtxDenoiseConfig, optixFlowTrustEnabled) == 540);
+    static_assert(offsetof(LinRtxDenoiseConfig, specGuideTexGlId) == 544);
+    static_assert(offsetof(LinRtxDenoiseConfig, specGuideFormatGl) == 548);
+    static_assert(offsetof(LinRtxDenoiseConfig, enableRtReflGuides) == 552);
+    static_assert(offsetof(LinRtxDenoiseConfig, _padRtGuide) == 556);
 
-    static_assert(sizeof(LinRtxStatus) == 1440);
+    static_assert(sizeof(LinRtxRtReflectionConfig) == 104);
+    static_assert(offsetof(LinRtxRtReflectionConfig, controlSsboGlId) == 16);
+    static_assert(offsetof(LinRtxRtReflectionConfig, depthTexGlId) == 32);
+    static_assert(offsetof(LinRtxRtReflectionConfig, outHitDirTexGlId) == 48);
+    static_assert(offsetof(LinRtxRtReflectionConfig, controlSsboBytes) == 84);
+    static_assert(offsetof(LinRtxRtReflectionConfig, maxDistance) == 100);
+
+    static_assert(sizeof(LinRtxStatus) == 1520);
     static_assert(offsetof(LinRtxStatus, gpuName) == 64);
     static_assert(offsetof(LinRtxStatus, lastErrorMsg) == 640);
     static_assert(offsetof(LinRtxStatus, dlssdSupported) == 896);
@@ -73,6 +84,11 @@ int main() {
     static_assert(offsetof(LinRtxStatus, optixSupported) == 1368);
     static_assert(offsetof(LinRtxStatus, optixActive) == 1372);
     static_assert(offsetof(LinRtxStatus, optixVersion) == 1376);
+    static_assert(offsetof(LinRtxStatus, rtRayQuerySupported) == 1440);
+    static_assert(offsetof(LinRtxStatus, rtReflActive) == 1444);
+    static_assert(offsetof(LinRtxStatus, rtStaticQuadCount) == 1448);
+    static_assert(offsetof(LinRtxStatus, rtDynamicQuadCount) == 1452);
+    static_assert(offsetof(LinRtxStatus, rtStatusDetail) == 1456);
 
     std::printf("LinRtxInitConfig sizeof=%zu logDir_off=%zu\n",
                 sizeof(LinRtxInitConfig), offsetof(LinRtxInitConfig, logDir));

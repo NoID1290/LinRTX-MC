@@ -104,6 +104,9 @@ public final class LinRtxHudOverlay {
         if (IrisCompat.isPackInUse()) {
             sb.append(" • Iris");
         }
+        if (st.rtReflActive()) {
+            sb.append(" • RT-Refl");
+        }
         if (DistantHorizonsCompat.isLoaded() && cfg.combineDistantHorizonsDepth) {
             sb.append("+DH");
         }

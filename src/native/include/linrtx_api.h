@@ -43,6 +43,9 @@ int32_t linrtx_evaluate_dlss(const LinRtxFrameConfig* frame);
  */
 int32_t linrtx_evaluate_denoise(const LinRtxDenoiseConfig* config);
 
+/* Trace Vulkan hardware ray-traced primary specular reflections from Iris SSBO geometry */
+int32_t linrtx_trace_rt_reflections(const LinRtxRtReflectionConfig* config);
+
 /**
  * Stage 2 (post-HUD): Run DLSS-G Frame Generation and/or RTX HDR processing.
  * Also drives optional Vulkan HDR10 swapchain presentation if configured.

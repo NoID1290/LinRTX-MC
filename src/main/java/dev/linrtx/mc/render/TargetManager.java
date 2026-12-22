@@ -63,6 +63,15 @@ public final class TargetManager {
     private int preH = 0;
     private int preHdrFmt = 0;
 
+    // Hardware RT reflection depth conversion & Vulkan specular guide targets
+    private int rtDepthTex = 0;
+    private int rtDepthW = 0;
+    private int rtDepthH = 0;
+    private int specGuideTex = 0;
+    private int specGuideW = 0;
+    private int specGuideH = 0;
+    private int specGuideFmt = 0;
+
     public MainTarget ensureScaledWorldTarget(int renderW, int renderH, int forbiddenDepthVer, int lastUsedDepthVer) {
         if (scaledWorldTarget == null) {
             scaledWorldTarget = new MainTarget(renderW, renderH);
@@ -181,6 +190,7 @@ public final class TargetManager {
         destroyDisplayTextures();
         destroyGuideTextures();
         destroyPreTonemapTextures();
+        destroyRtTargets();
     }
 
     private void destroyGuideTextures() {
@@ -205,6 +215,35 @@ public final class TargetManager {
         preW = 0;
         preH = 0;
         preHdrFmt = 0;
+    }
+
+    public void ensureRtDepthTex(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        if (rtDepthTex != 0 && rtDepthW == w && rtDepthH == h) return;
+        rtDepthTex = deleteTex(rtDepthTex);
+        rtDepthTex = allocTex2D(w, h, GL30.GL_R32F);
+        rtDepthW = w;
+        rtDepthH = h;
+    }
+
+    public void ensureSpecGuideTex(int w, int h, int internalFmt) {
+        if (w <= 0 || h <= 0 || internalFmt == 0) return;
+        if (specGuideTex != 0 && specGuideW == w && specGuideH == h && specGuideFmt == internalFmt) return;
+        specGuideTex = deleteTex(specGuideTex);
+        specGuideTex = allocTex2D(w, h, internalFmt);
+        specGuideW = w;
+        specGuideH = h;
+        specGuideFmt = internalFmt;
+    }
+
+    private void destroyRtTargets() {
+        rtDepthTex = deleteTex(rtDepthTex);
+        specGuideTex = deleteTex(specGuideTex);
+        rtDepthW = 0;
+        rtDepthH = 0;
+        specGuideW = 0;
+        specGuideH = 0;
+        specGuideFmt = 0;
     }
 
     private void destroyRenderTextures() {
@@ -283,6 +322,9 @@ public final class TargetManager {
     public int preDepthTex() { return preDepthTex; }
     public int preMvecTex() { return preMvecTex; }
     public int rawHdrBackupTex() { return rawHdrBackupTex; }
+    public int rtDepthTex() { return rtDepthTex; }
+    public int specGuideTex() { return specGuideTex; }
+    public int specGuideFmt() { return specGuideFmt; }
     public int worldDepthSnapshotTex() { return worldDepthSnapshotTex; }
     public MainTarget scaledWorldTarget() { return scaledWorldTarget; }
 }
