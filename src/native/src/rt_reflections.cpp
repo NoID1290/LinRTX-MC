@@ -395,62 +395,29 @@ RtReflectionEngine::ControlSnapshot RtReflectionEngine::pollControlSnapshot(
         hasReadbackOnce_ = true;
     };
 
-    const uint32_t prev = (ringIndex_ + 1u) & 1u;
-    const uint32_t cur = ringIndex_ & 1u;
     const VkDeviceSize nBytes = std::min<VkDeviceSize>(kCtrlBufferBytes, copyBytes);
 
-    if (!hasReadbackOnce_ && ringSync_[0] == nullptr && ringSync_[1] == nullptr) {
-        // First frame bootstrap: copy 1KB header once so frame 0 gets HW RT without a warmup frame
-        GLint prevRead = 0, prevWrite = 0;
-        if (ctx.gl.pGetIntegerv) {
-            ctx.gl.pGetIntegerv(kGlCopyReadBuffer, &prevRead);
-            ctx.gl.pGetIntegerv(kGlCopyWriteBuffer, &prevWrite);
-        }
-        ctx.gl.pBindBuffer(kGlCopyReadBuffer, controlSsboGlId);
-        ctx.gl.pBindBuffer(kGlCopyWriteBuffer, ringGlBufs_[cur]);
-        ctx.gl.pCopyBufferSubData(kGlCopyReadBuffer, kGlCopyWriteBuffer, 0, 0, static_cast<GLsizeiptr>(nBytes));
-        ctx.gl.pMemoryBarrier(kGlClientMappedBufferBarrierBit);
-        void* syncObj = ctx.gl.pFenceSync(kGlSyncGpuCommandsComplete, 0);
-        ctx.gl.pBindBuffer(kGlCopyReadBuffer, static_cast<GLuint>(prevRead));
-        ctx.gl.pBindBuffer(kGlCopyWriteBuffer, static_cast<GLuint>(prevWrite));
-        if (syncObj) {
-            const GLenum waitRes = ctx.gl.pClientWaitSync(syncObj, kGlSyncFlushCommandsBit, 200000000ull);
-            ctx.gl.pDeleteSync(syncObj);
-            if (waitRes == kGlAlreadySignaled || waitRes == kGlConditionSatisfied) {
-                readSlot(cur);
-            }
-        }
-    } else {
-        // Consume older slot first, then newer prev slot (1-frame async latency, never overwriting newer with older)
-        for (uint32_t idx : {cur, prev}) {
-            if (ringSync_[idx] == nullptr) continue;
-            const uint64_t timeoutNs = hasReadbackOnce_ ? 0ull : 100000000ull;
-            const GLbitfield flags = hasReadbackOnce_ ? 0u : kGlSyncFlushCommandsBit;
-            const GLenum waitRes = ctx.gl.pClientWaitSync(ringSync_[idx], flags, timeoutNs);
-            if (waitRes == kGlAlreadySignaled || waitRes == kGlConditionSatisfied) {
-                readSlot(idx);
-                ctx.gl.pDeleteSync(ringSync_[idx]);
-                ringSync_[idx] = nullptr;
-            }
+    // Synchronous 1KB readback so ControlSnapshot matches the current frame's GL-copied SSBOs
+    GLint prevRead = 0, prevWrite = 0;
+    if (ctx.gl.pGetIntegerv) {
+        ctx.gl.pGetIntegerv(kGlCopyReadBuffer, &prevRead);
+        ctx.gl.pGetIntegerv(kGlCopyWriteBuffer, &prevWrite);
+    }
+    ctx.gl.pBindBuffer(kGlCopyReadBuffer, controlSsboGlId);
+    ctx.gl.pBindBuffer(kGlCopyWriteBuffer, ringGlBufs_[0]);
+    ctx.gl.pCopyBufferSubData(kGlCopyReadBuffer, kGlCopyWriteBuffer, 0, 0, static_cast<GLsizeiptr>(nBytes));
+    ctx.gl.pMemoryBarrier(kGlClientMappedBufferBarrierBit);
+    void* syncObj = ctx.gl.pFenceSync(kGlSyncGpuCommandsComplete, 0);
+    ctx.gl.pBindBuffer(kGlCopyReadBuffer, static_cast<GLuint>(prevRead));
+    ctx.gl.pBindBuffer(kGlCopyWriteBuffer, static_cast<GLuint>(prevWrite));
+    if (syncObj) {
+        const GLenum waitRes = ctx.gl.pClientWaitSync(syncObj, kGlSyncFlushCommandsBit, 200000000ull);
+        ctx.gl.pDeleteSync(syncObj);
+        if (waitRes == kGlAlreadySignaled || waitRes == kGlConditionSatisfied) {
+            readSlot(0);
         }
     }
 
-    if (ringSync_[cur] == nullptr) {
-        GLint prevRead = 0, prevWrite = 0;
-        if (ctx.gl.pGetIntegerv) {
-            ctx.gl.pGetIntegerv(kGlCopyReadBuffer, &prevRead);
-            ctx.gl.pGetIntegerv(kGlCopyWriteBuffer, &prevWrite);
-        }
-        ctx.gl.pBindBuffer(kGlCopyReadBuffer, controlSsboGlId);
-        ctx.gl.pBindBuffer(kGlCopyWriteBuffer, ringGlBufs_[cur]);
-        ctx.gl.pCopyBufferSubData(kGlCopyReadBuffer, kGlCopyWriteBuffer, 0, 0, static_cast<GLsizeiptr>(nBytes));
-        ctx.gl.pMemoryBarrier(kGlClientMappedBufferBarrierBit);
-        ringSync_[cur] = ctx.gl.pFenceSync(kGlSyncGpuCommandsComplete, 0);
-        ctx.gl.pBindBuffer(kGlCopyReadBuffer, static_cast<GLuint>(prevRead));
-        ctx.gl.pBindBuffer(kGlCopyWriteBuffer, static_cast<GLuint>(prevWrite));
-    }
-
-    ++ringIndex_;
     return latestCtrl_;
 }
 
@@ -583,6 +550,15 @@ bool RtReflectionEngine::buildBlas(VkNgxContext& ctx,
         }
         slot.capacityQuads = cap;
     }
+
+    VkMemoryBarrier preCompBarrier{};
+    preCompBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    preCompBarrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    preCompBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 1, &preCompBarrier, 0, nullptr, 0, nullptr);
 
     const VkBuffer q2tBufs[5] = {
         geomBuf.buffer,
@@ -741,7 +717,8 @@ bool RtReflectionEngine::buildTlas(VkNgxContext& ctx,
         inst.instanceCustomIndex = customIdx;
         inst.mask = 0xFFu;
         inst.instanceShaderBindingTableRecordOffset = 0u;
-        inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                     VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR;
         inst.accelerationStructureReference = blasAddr;
         return inst;
     };
